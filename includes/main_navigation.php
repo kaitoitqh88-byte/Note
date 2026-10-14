@@ -157,6 +157,9 @@ if (!function_exists('isActiveMainPage')) {
                             <a class="submenu-link <?= isActiveMainPage('aapanel_bulk_wp_password_reset_ui', $currentPage) ? 'active' : '' ?>" href="<?= $urlPrefix ?>aapanel_bulk_wp_password_reset_ui.php"><b>4.3</b> WP Toolkit - Bulk Reset WP</a>
                         </li>
                         <li class="submenu-item">
+                            <a class="submenu-link <?= isActiveMainPage('auto301_wp', $currentPage) ? 'active' : '' ?>" href="<?= $urlPrefix ?>auto301_wp.php"><b>4.8</b> Tạo WordPress (Auto 301)</a>
+                        </li>
+                        <li class="submenu-item">
                             <a class="submenu-link <?= isActiveMainPage('resetpassword_web', $currentPage) ? 'active' : '' ?>" href="<?= $urlPrefix ?>resetpassword_web.php"><b>4.5</b> Reset Password Web</a>
                         </li>
                         <li class="submenu-item">

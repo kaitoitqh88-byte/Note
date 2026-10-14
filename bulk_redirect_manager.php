@@ -910,10 +910,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                                 <button type="button" class="btn btn-outline-primary" id="convertRedirectPairsBtn">
                                     Chuyển vào form 301
                                 </button>
-                                <small class="text-muted">Có thể dán nhiều nhóm.</small>
+                                <small class="text-muted">Dán danh sách sẽ tự động điền form; có thể dán nhiều nhóm.</small>
                             </div>
                             <small class="text-muted d-block mt-1">
-                                Hỗ trợ “domain »»» URL đích”, “domain => URL đích”, “Trỏ sang: URL đích”, “=>> URL đích” hoặc danh sách domain rồi đến mã trạng thái và domain đích.
+                                Hỗ trợ “domain »»» URL đích”, “domain >>> URL đích”, “domain => URL đích”, “====== > > > Trỏ sang: URL đích”, “=>> URL đích” hoặc danh sách domain rồi đến mã trạng thái và domain đích.
                             </small>
                             <small class="text-primary d-block mt-1" id="redirectPairsStatus" aria-live="polite"></small>
                         </div>
@@ -1097,6 +1097,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                     this.redirectBatches = null;
                     document.getElementById('redirectPairsStatus').textContent = '';
                 });
+                document.getElementById('redirectPairsInput').addEventListener('paste', () => {
+                    setTimeout(() => this.convertRedirectPairs(false), 0);
+                });
                 document.getElementById('convertRedirectPairsBtn').addEventListener('click', () => {
                     this.convertRedirectPairs();
                 });
@@ -1151,7 +1154,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                 document.getElementById('domainCount').textContent = domains.length;
             }
 
-            convertRedirectPairs() {
+            convertRedirectPairs(showSuccess = true) {
                 this.redirectBatches = null;
                 const input = document.getElementById('redirectPairsInput').value.trim();
                 if (!input) {
@@ -1260,6 +1263,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                         return;
                     }
 
+                    const tripleArrowParts = line.split('>>>');
+                    if (tripleArrowParts.length > 1) {
+                        if (tripleArrowParts.length !== 2 || !tripleArrowParts[0].trim() || !tripleArrowParts[1].trim()) {
+                            errors.push(`Dòng ${index + 1}: định dạng “domain >>> URL đích” không hợp lệ.`);
+                            return;
+                        }
+                        if (pendingDomains.length) {
+                            errors.push(`Dòng ${index + 1}: hãy kết thúc nhóm domain trước bằng “Trỏ sang: URL đích”.`);
+                            return;
+                        }
+                        const sourceDomain = normalizeSourceDomain(tripleArrowParts[0].trim());
+                        if (!sourceDomain) {
+                            errors.push(`Dòng ${index + 1}: domain nguồn không hợp lệ.`);
+                            return;
+                        }
+                        addBatch([sourceDomain], tripleArrowParts[1].trim(), index + 1);
+                        return;
+                    }
+
                     const arrowParts = line.split('=>');
                     if (arrowParts.length > 1) {
                         const sourceDomain = normalizeSourceDomain(arrowParts[0].trim());
@@ -1321,20 +1343,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                 }
 
                 this.redirectBatches = batches;
-                document.getElementById('domainsInput').value = batches[0].domains.join('\n');
+                document.getElementById('domainsInput').value = batches.flatMap(batch => batch.domains).join('\n');
                 document.getElementById('targetUrlInput').value = batches[0].target;
                 document.getElementById('statusCodeSelect').value = selectedStatusCode || '301';
                 this.updateDomainCount();
                 const totalDomains = batches.reduce((total, batch) => total + batch.domains.length, 0);
                 document.getElementById('redirectPairsStatus').textContent =
-                    `Đã nạp ${batches.length} nhóm, ${totalDomains} domain. Nhấn “Tạo 301 Redirect” để chạy tất cả nhóm.`;
+                    `Đã nạp ${batches.length} nhóm, ${totalDomains} domain. Sẵn sàng tạo redirect.`;
 
-                Swal.fire({
-                    icon: 'success',
-                    title: 'Đã chuyển vào form 301',
-                    text: `Đã nạp ${batches.length} nhóm, tổng cộng ${totalDomains} domain nguồn.`,
-                    confirmButtonColor: '#667eea'
-                });
+                if (showSuccess) {
+                    Swal.fire({
+                        icon: 'success',
+                        title: 'Đã chuyển vào form 301',
+                        text: `Đã nạp ${batches.length} nhóm, tổng cộng ${totalDomains} domain nguồn.`,
+                        confirmButtonColor: '#667eea'
+                    });
+                }
             }
 
             getDomains() {

@@ -52,6 +52,7 @@ $functionGroups = [
             ['title' => 'VPS Domain Tool', 'url' => 'IDNPunycodeConverter/vpsdomain.php', 'description' => 'Công cụ domain dành cho VPS.', 'icon' => 'fa-globe'],
             ['title' => 'aaPanel Manager', 'url' => 'aapanel_manager.php', 'description' => 'Quản lý các thao tác aaPanel.', 'icon' => 'fa-gear'],
             ['title' => 'Tạo website hàng loạt', 'url' => 'aapanel_bulk_website_creator.php', 'description' => 'Tạo website hàng loạt qua aaPanel.', 'icon' => 'fa-copy'],
+            ['title' => 'Tạo WordPress (Auto 301)', 'url' => 'auto301_wp.php', 'description' => 'Tạo DNS Cloudflare, vhost aaPanel và cài WordPress qua SSH/WP-CLI.', 'icon' => 'fa-wordpress'],
             ['title' => 'WordPress Toolkit', 'url' => 'aapanel_bulk_wp_password_reset_ui.php', 'description' => 'Reset mật khẩu WordPress hàng loạt.', 'icon' => 'fa-wordpress'],
             ['title' => 'Rewrite WordPress hàng loạt', 'url' => 'aapanel_bulk_rewrite_wordpress.php', 'description' => 'Cập nhật rewrite cho nhiều website.', 'icon' => 'fa-pen-to-square'],
             ['title' => 'Reset Password Web', 'url' => 'resetpassword_web.php', 'description' => 'Đặt lại mật khẩu website.', 'icon' => 'fa-key'],

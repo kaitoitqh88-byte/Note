@@ -1470,42 +1470,72 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
 
                 this.resetResults();
-                this.showLoading(domains.length);
+                const concurrency = Math.min(5, domains.length);
+                this.showLoading(domains.length, concurrency);
 
                 try {
-                    const results = [];
+                    const results = new Array(domains.length);
+                    const requestErrors = [];
+                    let nextIndex = 0;
+                    let completed = 0;
 
-                    for (let index = 0; index < domains.length; index++) {
-                        const domain = domains[index];
-                        this.updateLoadingState(index, domains.length, domain);
+                    const checkNextDomain = async () => {
+                        while (nextIndex < domains.length) {
+                            const index = nextIndex++;
+                            const domain = domains[index];
+                            this.updateLoadingState(completed, domains.length, domain);
 
-                        const formData = new FormData();
-                        formData.append('action', 'check_domain');
-                        formData.append('domain', domain);
-                        formData.append('index', String(index + 1));
+                            try {
+                                const formData = new FormData();
+                                formData.append('action', 'check_domain');
+                                formData.append('domain', domain);
+                                formData.append('index', String(index + 1));
 
-                        const response = await fetch(window.location.href, {
-                            method: 'POST',
-                            body: formData
-                        });
+                                const response = await fetch(window.location.href, {
+                                    method: 'POST',
+                                    body: formData
+                                });
 
-                        if (!response.ok) {
-                            throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+                                if (!response.ok) {
+                                    throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+                                }
+
+                                const data = await this.parseJsonResponse(response);
+                                if (!data.success || !data.result) {
+                                    throw new Error(data.error || `Không thể check domain ${domain}`);
+                                }
+
+                                results[index] = data.result;
+                            } catch (error) {
+                                const message = error instanceof Error ? error.message : String(error);
+                                console.error(`Check domain ${domain} error:`, error);
+                                requestErrors.push(`${domain}: ${message}`);
+                                results[index] = {
+                                    domain,
+                                    cleaned_domain: '',
+                                    status: 'error',
+                                    details: { error: message },
+                                    index: index + 1,
+                                    success: false
+                                };
+                            } finally {
+                                completed++;
+                                this.updateLoadingState(completed, domains.length, domain);
+                                this.updateProgressBar((completed / domains.length) * 100);
+                            }
                         }
+                    };
 
-                        const data = await this.parseJsonResponse(response);
-                        if (!data.success || !data.result) {
-                            throw new Error(data.error || `Không thể check domain ${domain}`);
-                        }
+                    await Promise.all(
+                        Array.from({ length: concurrency }, () => checkNextDomain())
+                    );
 
-                        results.push(data.result);
-                        window._domainResults = results.slice();
-                        this.appendResultRow(data.result);
-                        this.updateProgressBar(((index + 1) / domains.length) * 100);
-                    }
-
+                    window._domainResults = results;
                     this.showCompleted(domains.length);
                     this.displayResults(results);
+                    if (requestErrors.length > 0) {
+                        this.showError(`${requestErrors.length} request bị lỗi. ${requestErrors[0]}`);
+                    }
                 } catch (error) {
                     console.error('Check domains error:', error);
                     this.showError('Lỗi kết nối: ' + error.message);
@@ -1558,11 +1588,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 const tableBody = document.getElementById('resultsTableBody');
                 
                 tableBody.innerHTML = results.map(result => this.renderResultRow(result)).join('');
-            }
-
-            appendResultRow(result) {
-                if (!this.resultBody) return;
-                this.resultBody.insertAdjacentHTML('beforeend', this.renderResultRow(result));
             }
 
             renderResultRow(result) {
@@ -1781,7 +1806,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 return str.replace(/[^a-zA-Z0-9]/g, '');
             }
 
-            showLoading(totalDomains) {
+            showLoading(totalDomains, concurrency = 1) {
                 if (this.progressCard) {
                     this.progressCard.style.display = 'block';
                 }
@@ -1803,7 +1828,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
                 const estimatedTimeElement = document.getElementById('estimatedTime');
                 if (estimatedTimeElement) {
-                    estimatedTimeElement.textContent = `${Math.max(5, totalDomains * 2)}- ${Math.max(10, totalDomains * 3)} giây`;
+                    const batches = Math.ceil(totalDomains / concurrency);
+                    estimatedTimeElement.textContent = `${Math.max(5, batches * 2)}- ${Math.max(10, batches * 3)} giây`;
                 }
                 const mainTextElement = document.getElementById('loadingMainText');
                 if (mainTextElement) {
@@ -1822,11 +1848,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
             }
 
-            updateLoadingState(index, totalDomains, domain) {
-                const processed = index + 1;
+            updateLoadingState(processed, totalDomains, domain) {
                 const mainTextElement = document.getElementById('loadingMainText');
                 if (mainTextElement) {
-                    mainTextElement.textContent = `Đang kiểm tra ${processed}/${totalDomains}`;
+                    mainTextElement.textContent = `Đang kiểm tra - ${processed}/${totalDomains} hoàn tất`;
                 }
 
                 const statusTextElement = document.getElementById('loadingStatusText');

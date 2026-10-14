@@ -5,6 +5,9 @@ $vps_list = [];
 if (file_exists($vps_file)) {
     $vps_list = json_decode(file_get_contents($vps_file), true);
     if (!is_array($vps_list)) $vps_list = [];
+    $vps_list = array_values(array_filter($vps_list, static function ($vps) {
+        return strtolower(trim((string)($vps['status'] ?? ''))) !== 'blocked';
+    }));
 }
 
 $vps_domain_count_map = [];
