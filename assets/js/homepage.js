@@ -4,7 +4,210 @@
 document.addEventListener('DOMContentLoaded', function() {
     loadStats();
     loadRecentDomains();
+    initializeHomepageFavorites();
 });
+
+const HOMEPAGE_FAVORITES_KEY = 'homepageFavoriteFunctions';
+
+function initializeHomepageFavorites() {
+    const list = document.getElementById('homepage-favorites-list');
+    const clearButton = document.getElementById('clear-homepage-favorites');
+    if (!list || !clearButton) return;
+
+    let favorites = [];
+    let storageError = null;
+    try {
+        favorites = readHomepageFavorites();
+    } catch (error) {
+        storageError = error.message;
+    }
+
+    document.querySelectorAll('.feature-card').forEach(card => {
+        const link = card.querySelector('a[href]');
+        const title = card.querySelector('.card-title');
+        if (!link || !title) return;
+
+        const href = getHomepageFavoriteHref(link.getAttribute('href'));
+        if (!href) return;
+
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'btn btn-outline-warning btn-sm ms-2 mt-2 homepage-favorite-toggle';
+        button.dataset.favoriteHref = href;
+        button.addEventListener('click', () => {
+            try {
+                const index = favorites.findIndex(item => item.href === href);
+                if (index >= 0) {
+                    favorites.splice(index, 1);
+                } else {
+                    const icon = card.querySelector('.feature-icon i');
+                    favorites.push({
+                        href: href,
+                        title: title.textContent.trim(),
+                        icon: icon ? icon.className : 'fas fa-star'
+                    });
+                }
+                saveHomepageFavorites(favorites);
+                storageError = null;
+                updateHomepageFavoriteButtons(favorites);
+                renderHomepageFavorites(list, favorites);
+                clearButton.disabled = favorites.length === 0;
+            } catch (error) {
+                storageError = error.message;
+                renderHomepageFavorites(list, favorites, error.message);
+            }
+        });
+
+        link.insertAdjacentElement('afterend', button);
+    });
+
+    clearButton.addEventListener('click', () => {
+        try {
+            favorites = [];
+            saveHomepageFavorites(favorites);
+            storageError = null;
+            updateHomepageFavoriteButtons(favorites);
+            renderHomepageFavorites(list, favorites);
+            clearButton.disabled = true;
+        } catch (error) {
+            storageError = error.message;
+            renderHomepageFavorites(list, favorites, error.message);
+        }
+    });
+
+    const refreshFavorites = () => {
+        try {
+            favorites = readHomepageFavorites();
+            storageError = null;
+        } catch (error) {
+            storageError = error.message;
+        }
+        updateHomepageFavoriteButtons(favorites);
+        renderHomepageFavorites(list, favorites, storageError);
+        clearButton.disabled = favorites.length === 0 && !storageError;
+    };
+
+    window.addEventListener('homepageFavoritesUpdated', refreshFavorites);
+    window.addEventListener('storage', event => {
+        if (event.key === HOMEPAGE_FAVORITES_KEY || event.key === null) {
+            refreshFavorites();
+        }
+    });
+
+    renderHomepageFavorites(list, favorites, storageError);
+    updateHomepageFavoriteButtons(favorites);
+    clearButton.disabled = favorites.length === 0 && !storageError;
+}
+
+function getHomepageFavoriteHref(value) {
+    if (!value) return null;
+
+    try {
+        const url = new URL(value, window.location.href);
+        if (url.origin !== window.location.origin || !['http:', 'https:'].includes(url.protocol)) {
+            return null;
+        }
+        return `${url.pathname}${url.search}${url.hash}`;
+    } catch (error) {
+        return null;
+    }
+}
+
+function readHomepageFavorites() {
+    const stored = window.localStorage.getItem(HOMEPAGE_FAVORITES_KEY);
+    if (!stored) return [];
+
+    const parsed = JSON.parse(stored);
+    if (!Array.isArray(parsed)) {
+        throw new Error('Dữ liệu chức năng đã ghim không hợp lệ.');
+    }
+
+    return parsed.reduce((items, item) => {
+        if (!item || typeof item.title !== 'string' || typeof item.icon !== 'string') return items;
+        const href = getHomepageFavoriteHref(item.href);
+        if (href && !items.some(saved => saved.href === href)) {
+            items.push({ href: href, title: item.title, icon: item.icon });
+        }
+        return items;
+    }, []);
+}
+
+function saveHomepageFavorites(favorites) {
+    window.localStorage.setItem(HOMEPAGE_FAVORITES_KEY, JSON.stringify(favorites));
+    window.dispatchEvent(new Event('homepageFavoritesUpdated'));
+}
+
+function updateHomepageFavoriteButtons(favorites) {
+    document.querySelectorAll('.homepage-favorite-toggle').forEach(button => {
+        const isFavorite = favorites.some(item => item.href === button.dataset.favoriteHref);
+        button.innerHTML = isFavorite
+            ? '<i class="fas fa-star" aria-hidden="true"></i> Đã ghim'
+            : '<i class="far fa-star" aria-hidden="true"></i> Ghim';
+        button.setAttribute('aria-pressed', String(isFavorite));
+    });
+}
+
+function renderHomepageFavorites(container, favorites, errorMessage) {
+    container.replaceChildren();
+
+    if (errorMessage) {
+        const error = document.createElement('p');
+        error.className = 'homepage-favorite-error';
+        error.textContent = `Không thể lưu danh sách chức năng: ${errorMessage}`;
+        container.appendChild(error);
+    }
+
+    if (favorites.length === 0 && !errorMessage) {
+        const empty = document.createElement('p');
+        empty.className = 'homepage-favorite-empty';
+        empty.textContent = 'Chưa có chức năng nào. Nhấn “Ghim” ở chức năng bạn thường dùng.';
+        container.appendChild(empty);
+        return;
+    }
+
+    favorites.forEach(favorite => {
+        const item = document.createElement('div');
+        item.className = 'homepage-favorite-item';
+
+        const link = document.createElement('a');
+        link.className = 'sidebar-link homepage-favorite-link';
+        link.href = favorite.href;
+        link.title = favorite.title;
+
+        const icon = document.createElement('i');
+        icon.className = favorite.icon;
+        icon.setAttribute('aria-hidden', 'true');
+        link.append(icon, document.createTextNode(favorite.title));
+
+        const removeButton = document.createElement('button');
+        removeButton.type = 'button';
+        removeButton.className = 'homepage-favorite-remove';
+        removeButton.setAttribute('aria-label', `Bỏ ghim ${favorite.title}`);
+        removeButton.innerHTML = '<i class="fas fa-times" aria-hidden="true"></i>';
+        removeButton.addEventListener('click', () => {
+            const toggle = Array.from(document.querySelectorAll('.homepage-favorite-toggle'))
+                .find(button => button.dataset.favoriteHref === favorite.href);
+            if (toggle) {
+                toggle.click();
+                return;
+            }
+
+            try {
+                favorites = favorites.filter(item => item.href !== favorite.href);
+                saveHomepageFavorites(favorites);
+                updateHomepageFavoriteButtons(favorites);
+                renderHomepageFavorites(list, favorites);
+                clearButton.disabled = favorites.length === 0;
+            } catch (error) {
+                storageError = error.message;
+                renderHomepageFavorites(list, favorites, error.message);
+            }
+        });
+
+        item.append(link, removeButton);
+        container.appendChild(item);
+    });
+}
 
 async function loadStats() {
     try {

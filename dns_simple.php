@@ -1,6 +1,6 @@
 <?php
 /**
- * DNS Records Manager — Tạo hàng loạt A & CNAME Records
+ * DNS Records Manager — Tạo hàng loạt A/CNAME và subdomain theo IP
  */
 
 require_once 'config.php';
@@ -14,7 +14,7 @@ require_once 'CloudflareAPI.php';
  * sau đó thử parent zones nếu cần.
  */
 function findZoneForDomain(CloudflareAPI $api, string $domain): ?array {
-    $domain = strtolower(trim($domain));
+    $domain = strtolower(rtrim(trim($domain), '.'));
 
     // Tập hợp các zone name cần tìm: domain gốc + các parent
     $candidates = [$domain];
@@ -46,11 +46,38 @@ function upsertRecord(CloudflareAPI $api, string $zoneId, array $data): array {
     foreach ($existing['result'] ?? [] as $rec) {
         if ($rec['type'] === $data['type'] && $rec['name'] === $data['name']) {
             $r = $api->updateDNSRecordAdvanced($zoneId, $rec['id'], $data);
-            return ['action' => 'updated', 'success' => (bool)($r['success'] ?? false), 'id' => $rec['id']];
+            return [
+                'action' => 'updated',
+                'success' => (bool)($r['success'] ?? false),
+                'id' => $rec['id'],
+                'error' => $r['errors'][0]['message'] ?? null,
+            ];
         }
     }
     $r = $api->createDNSRecordAdvanced($zoneId, $data);
-    return ['action' => 'created', 'success' => (bool)($r['success'] ?? false), 'id' => $r['result']['id'] ?? null];
+    return [
+        'action' => 'created',
+        'success' => (bool)($r['success'] ?? false),
+        'id' => $r['result']['id'] ?? null,
+        'error' => $r['errors'][0]['message'] ?? null,
+    ];
+}
+
+/**
+ * Validate a DNS hostname or relative subdomain name.
+ */
+function isValidDnsName(string $name): bool {
+    if ($name === '' || strlen($name) > 253) {
+        return false;
+    }
+
+    foreach (explode('.', $name) as $label) {
+        if (strlen($label) > 63 || !preg_match('/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i', $label)) {
+            return false;
+        }
+    }
+
+    return true;
 }
 
 /**
@@ -76,7 +103,7 @@ function parseDomainList(string $raw): array {
  * Xử lý deploy cho 1 domain.
  */
 function deploySingleDomain(CloudflareAPI $api, string $domain, string $ip, bool $proxiedA, bool $proxiedCNAME, bool $alwaysHttps): array {
-    $domain = strtolower(trim($domain));
+    $domain = strtolower(rtrim(trim($domain), '.'));
     if ($domain === '') {
         throw new Exception('Domain rỗng');
     }
@@ -94,8 +121,12 @@ function deploySingleDomain(CloudflareAPI $api, string $domain, string $ip, bool
     $zoneId   = $zone['id'];
     $zoneName = $zone['name'];
 
-    // A record: @ (root)
-    $aName   = $zoneName;
+    // Keep the requested hostname so subdomain input creates records on that host.
+    $aName = $domain;
+    $relativeName = $aName === $zoneName
+        ? ''
+        : substr($aName, 0, -strlen($zoneName) - 1);
+    $aLabel = $relativeName === '' ? '@' : $relativeName;
     $aResult = upsertRecord($api, $zoneId, [
         'type'    => 'A',
         'name'    => $aName,
@@ -103,18 +134,20 @@ function deploySingleDomain(CloudflareAPI $api, string $domain, string $ip, bool
         'ttl'     => 1,
         'proxied' => $proxiedA,
     ]);
-    $item['records'][] = array_merge(['type' => 'A', 'name' => '@', 'content' => $ip, 'proxied' => $proxiedA], $aResult);
+    $item['records'][] = array_merge(['type' => 'A', 'name' => $aLabel, 'content' => $ip, 'proxied' => $proxiedA], $aResult);
 
-    // CNAME record: www → zone
-    $wwwName   = 'www.' . $zoneName;
-    $wwwResult = upsertRecord($api, $zoneId, [
-        'type'    => 'CNAME',
-        'name'    => $wwwName,
-        'content' => $zoneName,
-        'ttl'     => 1,
-        'proxied' => $proxiedCNAME,
-    ]);
-    $item['records'][] = array_merge(['type' => 'CNAME', 'name' => 'www', 'content' => $zoneName, 'proxied' => $proxiedCNAME], $wwwResult);
+    $wwwResult = null;
+    if ($relativeName === '') {
+        // Only create www for the zone's root domain, not for subdomains.
+        $wwwResult = upsertRecord($api, $zoneId, [
+            'type'    => 'CNAME',
+            'name'    => 'www.' . $zoneName,
+            'content' => $aName,
+            'ttl'     => 1,
+            'proxied' => $proxiedCNAME,
+        ]);
+        $item['records'][] = array_merge(['type' => 'CNAME', 'name' => 'www', 'content' => $aName, 'proxied' => $proxiedCNAME], $wwwResult);
+    }
 
     // Always Use HTTPS
     if ($alwaysHttps) {
@@ -126,7 +159,9 @@ function deploySingleDomain(CloudflareAPI $api, string $domain, string $ip, bool
 
     $item['success'] = (bool)($aResult['success'] ?? false) || (bool)($wwwResult['success'] ?? false);
     if (!$item['success']) {
-        $item['error'] = 'Không tạo/cập nhật được A hoặc CNAME record';
+        $item['error'] = $wwwResult === null
+            ? 'Không tạo/cập nhật được A record'
+            : 'Không tạo/cập nhật được A hoặc CNAME record';
     }
 
     return $item;
@@ -161,6 +196,62 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                 $item = deploySingleDomain($api, $domain, $ip, $proxiedA, $proxiedCNAME, $alwaysHttps);
                 echo json_encode(['success' => true, 'result' => $item]);
+                break;
+            }
+
+            // ── Tạo/cập nhật subdomain trỏ tới IP ────────────────────────────
+            case 'create_subdomain': {
+                $domain = strtolower(trim($_POST['domain'] ?? ''));
+                $domain = preg_replace('#^https?://#i', '', $domain);
+                $domain = preg_replace('#/.*$#', '', $domain);
+                $domain = rtrim($domain, '.');
+                $subdomain = strtolower(trim($_POST['subdomain'] ?? ''));
+                $ip = trim($_POST['ip_address'] ?? '');
+                $proxied = ($_POST['proxied'] ?? '0') === '1';
+
+                if ($domain === '') throw new Exception('Vui lòng nhập domain cha');
+                if (!isValidDnsName($domain) || count(explode('.', $domain)) < 2) {
+                    throw new Exception('Domain không hợp lệ');
+                }
+                if (!isValidDnsName($subdomain)) {
+                    throw new Exception('Tên subdomain không hợp lệ (chỉ nhập tên, không nhập domain)');
+                }
+                if (!filter_var($ip, FILTER_VALIDATE_IP)) {
+                    throw new Exception('IP address không hợp lệ');
+                }
+
+                $zone = findZoneForDomain($api, $domain);
+                if (!$zone) {
+                    throw new Exception('Domain không tìm thấy trong Cloudflare account');
+                }
+
+                $recordName = $subdomain . '.' . $domain;
+                if (!isValidDnsName($recordName)) {
+                    throw new Exception('Tên subdomain đầy đủ vượt quá giới hạn DNS');
+                }
+                $recordType = filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) ? 'A' : 'AAAA';
+                $record = upsertRecord($api, $zone['id'], [
+                    'type' => $recordType,
+                    'name' => $recordName,
+                    'content' => $ip,
+                    'ttl' => 1,
+                    'proxied' => $proxied,
+                ]);
+                $item = [
+                    'domain' => $domain,
+                    'zone' => $zone['name'],
+                    'zone_id' => $zone['id'],
+                    'record' => array_merge([
+                        'type' => $recordType,
+                        'name' => $recordName,
+                        'content' => $ip,
+                        'proxied' => $proxied,
+                    ], $record),
+                    'success' => $record['success'],
+                    'error' => $record['error'] ?? ($record['success'] ? null : 'Cloudflare không thể tạo/cập nhật DNS record'),
+                ];
+
+                echo json_encode(['success' => $item['success'], 'result' => $item, 'error' => $item['error']]);
                 break;
             }
 
@@ -231,7 +322,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 break;
             }
 
-            // ── Xóa A/CNAME theo danh sách domain ───────────────────────────
+            // ── Xóa A/CNAME theo danh sách domain hoặc subdomain ───────────
             case 'bulk_delete_by_domains': {
                 $rawDomains = trim($_POST['domains'] ?? '');
                 if ($rawDomains === '') throw new Exception('Vui lòng nhập danh sách domain');
@@ -251,6 +342,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         'zone' => null,
                         'zone_id' => null,
                         'deleted' => 0,
+                        'failed' => 0,
                         'targets' => [],
                         'error' => null,
                     ];
@@ -268,22 +360,43 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $item['zone'] = $zoneName;
                     $item['zone_id'] = $zoneId;
 
-                    $listRes = $api->listDNSRecords($zoneId);
-                    $records = $listRes['result'] ?? [];
+                    $recordsResponse = $api->getAllDNSRecordsForZone($zoneId, false);
+                    if (empty($recordsResponse['success'])) {
+                        $errors = $recordsResponse['error'] ?? ['Không thể tải DNS records'];
+                        if (!is_array($errors)) {
+                            $errors = [(string)$errors];
+                        }
+                        $errors = array_map(static function ($error) {
+                            if (is_array($error)) {
+                                return (string)($error['message'] ?? json_encode($error));
+                            }
+                            return (string)$error;
+                        }, $errors);
+                        $item['error'] = implode(', ', $errors);
+                        $results[] = $item;
+                        $totalError++;
+                        continue;
+                    }
+
+                    $records = $recordsResponse['result'] ?? [];
+                    $requestedHost = strtolower(rtrim($domain, '.'));
+                    $targetNames = [$requestedHost];
+                    if ($requestedHost === strtolower($zoneName)) {
+                        $targetNames[] = strtolower('www.' . $zoneName);
+                    }
 
                     foreach ($records as $record) {
                         $type = strtoupper((string)($record['type'] ?? ''));
-                        $name = strtolower((string)($record['name'] ?? ''));
-                        $isTarget =
-                            ($type === 'A' && $name === strtolower($zoneName)) ||
-                            ($type === 'CNAME' && $name === strtolower('www.' . $zoneName));
+                        $name = strtolower(rtrim((string)($record['name'] ?? ''), '.'));
+                        $isTarget = in_array($type, ['A', 'CNAME'], true)
+                            && in_array($name, $targetNames, true);
 
                         if (!$isTarget) continue;
 
-                        $delRes = $api->deleteDNSRecord($zoneId, $record['id']);
+                        $delRes = $api->deleteDNSRecord($zoneId, $record['id'] ?? '');
                         $ok = (bool)($delRes['success'] ?? false);
                         $item['targets'][] = [
-                            'id' => $record['id'],
+                            'id' => $record['id'] ?? '',
                             'type' => $type,
                             'name' => $record['name'] ?? '',
                             'success' => $ok,
@@ -293,17 +406,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         if ($ok) {
                             $item['deleted']++;
                             $totalDeleted++;
+                        } else {
+                            $item['failed']++;
                         }
                     }
 
-                    if ($item['deleted'] > 0) {
-                        $item['success'] = true;
-                        $totalSuccess++;
+                    $item['success'] = $item['failed'] === 0;
+                    if ($item['failed'] > 0) {
+                        $item['error'] = 'Không thể xóa ' . $item['failed'] . ' DNS record';
+                        $totalError++;
                     } else {
-                        // Không có target để xóa cũng coi là success mềm, tránh fail cả batch.
-                        $item['success'] = true;
-                        $item['error'] = 'Không có A/CNAME (@, www) để xóa';
                         $totalSuccess++;
+                    }
+                    if ($item['deleted'] === 0 && $item['success']) {
+                        $item['error'] = 'Không có record A/CNAME phù hợp với hostname đã nhập';
                     }
 
                     $results[] = $item;
@@ -470,7 +586,7 @@ include 'includes/main_navigation.php';
     <!-- Header -->
     <div class="page-header">
         <h1><i class="fas fa-satellite-dish me-2"></i>DNS Records Manager</h1>
-        <p class="text-muted mb-0">Tạo hàng loạt A Record (@) và CNAME Record (www) cho các zone Cloudflare</p>
+        <p class="text-muted mb-0">Quản lý A/CNAME records hàng loạt và tạo subdomain trỏ đến IP trên Cloudflare</p>
     </div>
 
     <!-- Tabs -->
@@ -483,6 +599,11 @@ include 'includes/main_navigation.php';
         <li class="nav-item">
             <button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-check" type="button">
                 <i class="fas fa-search me-1"></i>Kiểm tra Domain
+            </button>
+        </li>
+        <li class="nav-item">
+            <button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-subdomain" type="button">
+                <i class="fas fa-sitemap me-1"></i>Tạo Subdomain theo IP
             </button>
         </li>
     </ul>
@@ -528,7 +649,8 @@ include 'includes/main_navigation.php';
                             <span class="badge bg-secondary ms-1" id="domainCountBadge">0</span>
                         </label>
                         <textarea class="form-control font-monospace" id="domainInput" rows="12"
-                            placeholder="example.com&#10;shopsite.net&#10;mybrand.vn&#10;&#10;(mỗi domain một dòng)"></textarea>
+                            placeholder="example.com&#10;blog.example.com&#10;shopsite.net&#10;&#10;(domain hoặc subdomain, mỗi dòng một tên)"></textarea>
+                        <small class="form-text">Có thể nhập domain gốc hoặc hostname subdomain; record sẽ được tạo đúng trên hostname đó.</small>
                         <div id="domainCount" class="mt-1"></div>
                         <div class="mt-2 d-flex gap-2 flex-wrap">
                             <button type="button" class="btn btn-sm btn-outline-secondary" onclick="cleanDomains()">
@@ -548,7 +670,7 @@ include 'includes/main_navigation.php';
                         </label>
                         <input type="text" class="form-control font-monospace mb-1"
                                id="ipInput" placeholder="103.213.216.170" required>
-                        <small class="form-text">IP cho tất cả A records (@)</small>
+                        <small class="form-text">IP cho hostname đã nhập (domain gốc hoặc subdomain)</small>
 
                         <hr style="border-color:var(--border); margin: 1.25rem 0;">
 
@@ -562,8 +684,8 @@ include 'includes/main_navigation.php';
                             <div class="d-flex align-items-center justify-content-between mb-2">
                                 <div>
                                     <span class="badge badge-a me-1">A</span>
-                                    <code style="font-size:.82rem;">@</code>
-                                    <small class="text-muted ms-1">Root domain</small>
+                                    <code style="font-size:.82rem;">A</code>
+                                    <small class="text-muted ms-1">Hostname đã nhập</small>
                                 </div>
                                 <div class="form-check form-switch mb-0">
                                     <input class="form-check-input" type="checkbox" id="proxiedA" checked>
@@ -578,8 +700,8 @@ include 'includes/main_navigation.php';
                             <div class="d-flex align-items-center justify-content-between">
                                 <div>
                                     <span class="badge badge-cname me-1">CNAME</span>
-                                    <code style="font-size:.82rem;">www</code>
-                                    <small class="text-muted ms-1">Subdomain</small>
+                                    <code style="font-size:.82rem;">www.&lt;hostname&gt;</code>
+                                    <small class="text-muted ms-1">Chỉ dùng cho domain gốc</small>
                                 </div>
                                 <div class="form-check form-switch mb-0">
                                     <input class="form-check-input" type="checkbox" id="proxiedCNAME" checked>
@@ -618,8 +740,8 @@ include 'includes/main_navigation.php';
                         <div class="p-3 rounded" style="background:rgba(255,255,255,.04); border:1px solid var(--border);">
                             <p class="mb-2 fw-bold" style="font-size:.85rem;">Mỗi domain sẽ tạo:</p>
                             <ul class="mb-0 small" style="color:var(--text-muted);">
-                                <li><span class="badge badge-a">A</span> <code>@</code> → IP bạn nhập</li>
-                                <li class="mt-1"><span class="badge badge-cname">CNAME</span> <code>www</code> → tên zone</li>
+                                <li><span class="badge badge-a">A</span> hostname đã nhập → IP bạn nhập</li>
+                                <li class="mt-1"><span class="badge badge-cname">CNAME</span> <code>www</code> → domain gốc (không tạo cho subdomain)</li>
                                 <li class="mt-1"><i class="fas fa-sync-alt me-1"></i>Nếu record đã tồn tại → cập nhật</li>
                             </ul>
                         </div>
@@ -641,7 +763,7 @@ include 'includes/main_navigation.php';
                                 <i class="fas fa-trash-alt me-2"></i>Xóa DNS Records theo danh sách domain
                             </button>
                         </div>
-                        <small class="form-text">Chỉ xóa record loại A (@) và CNAME (www) cho mỗi domain trong danh sách.</small>
+                        <small class="form-text">Domain gốc: xóa A (@) và CNAME (www). Subdomain: xóa A/CNAME đúng hostname đã nhập. Các loại record khác được giữ nguyên.</small>
 
                         <div class="mt-4">
                             <div class="d-flex justify-content-between align-items-center mb-2">
@@ -661,6 +783,39 @@ include 'includes/main_navigation.php';
 
             <!-- Result -->
             <div id="deployResult" class="mt-4" style="display:none;"></div>
+        </div>
+
+        <!-- ═══ TAB: CREATE SUBDOMAIN ═════════════════════════════════════════ -->
+        <div class="tab-pane fade" id="tab-subdomain">
+            <div class="row justify-content-center">
+                <div class="col-lg-7">
+                    <p class="form-text mb-4">Tạo hoặc cập nhật DNS record trỏ subdomain đến IP. Ví dụ: <code>blog</code> + <code>example.com</code> sẽ tạo <code>blog.example.com</code>.</p>
+                    <form id="subdomainForm">
+                        <div class="mb-3">
+                            <label class="form-label" for="subdomainDomain">Domain cha</label>
+                            <input type="text" class="form-control" id="subdomainDomain" placeholder="example.com" required>
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label" for="subdomainName">Tên subdomain</label>
+                            <input type="text" class="form-control" id="subdomainName" placeholder="blog hoặc api.v2" required>
+                            <small class="form-text">Nhập tên subdomain, không nhập lại domain cha.</small>
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label" for="subdomainIp">IP Address</label>
+                            <input type="text" class="form-control font-monospace" id="subdomainIp" placeholder="203.0.113.10 hoặc IPv6" required>
+                            <small class="form-text">Tự chọn record A cho IPv4 hoặc AAAA cho IPv6.</small>
+                        </div>
+                        <div class="form-check form-switch mb-3">
+                            <input class="form-check-input" type="checkbox" id="subdomainProxied">
+                            <label class="form-check-label" for="subdomainProxied">Bật Cloudflare Proxy</label>
+                        </div>
+                        <button type="submit" class="btn btn-warning fw-bold" id="createSubdomainBtn">
+                            <i class="fas fa-plus me-2"></i>Tạo/Cập nhật Subdomain
+                        </button>
+                    </form>
+                    <div id="subdomainResult" class="mt-4" style="display:none;"></div>
+                </div>
+            </div>
         </div>
 
         <!-- ═══ TAB: CHECK DOMAIN ══════════════════════════════════════════════ -->
@@ -723,6 +878,54 @@ function updateCount() {
 
 domainInput.addEventListener('input', updateCount);
 updateCount();
+
+document.getElementById('subdomainForm').addEventListener('submit', function (e) {
+    e.preventDefault();
+    createSubdomain();
+});
+
+function createSubdomain() {
+    const btn = document.getElementById('createSubdomainBtn');
+    const result = document.getElementById('subdomainResult');
+    const oldHtml = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>Đang xử lý...';
+    result.style.display = 'none';
+
+    const formData = new FormData();
+    formData.append('action', 'create_subdomain');
+    formData.append('domain', document.getElementById('subdomainDomain').value.trim());
+    formData.append('subdomain', document.getElementById('subdomainName').value.trim());
+    formData.append('ip_address', document.getElementById('subdomainIp').value.trim());
+    formData.append('proxied', document.getElementById('subdomainProxied').checked ? '1' : '0');
+
+    fetch('', { method: 'POST', body: formData })
+        .then(response => response.text().then(text => {
+            try {
+                return JSON.parse(text);
+            } catch (e) {
+                throw new Error('Phản hồi không phải JSON: ' + text.slice(0, 180));
+            }
+        }))
+        .then(data => {
+            const item = data.result || {};
+            const record = item.record || {};
+            result.className = 'mt-4 alert ' + (data.success ? 'alert-success' : 'alert-danger');
+            result.innerHTML = data.success
+                ? `<strong>${escHtml(record.action === 'created' ? 'Đã tạo' : 'Đã cập nhật')} ${escHtml(record.type)} record:</strong> <code>${escHtml(record.name)}</code> → <code>${escHtml(record.content)}</code>`
+                : `<strong>Không thể tạo subdomain:</strong> ${escHtml(data.error || item.error || 'Lỗi không xác định')}`;
+            result.style.display = 'block';
+        })
+        .catch(error => {
+            result.className = 'mt-4 alert alert-danger';
+            result.textContent = error.message;
+            result.style.display = 'block';
+        })
+        .finally(() => {
+            btn.disabled = false;
+            btn.innerHTML = oldHtml;
+        });
+}
 
 // ── Proxy label sync ─────────────────────────────────────────────────────────
 // ── Always HTTPS label sync ─────────────────────────────────────────────────
@@ -1009,7 +1212,7 @@ function bulkDeleteByDomainList() {
         return;
     }
 
-    if (!confirm('Xác nhận xóa A/CNAME (@, www) cho ' + domains.length + ' domain?')) return;
+    if (!confirm('Xác nhận xóa A/CNAME tại các hostname trong danh sách? Với domain gốc, bản ghi www cũng sẽ bị xóa.')) return;
 
     const btn = document.getElementById('bulkDeleteDomainsBtn');
     const oldHtml = btn.innerHTML;
@@ -1091,7 +1294,8 @@ function renderBulkDeleteResult(data) {
     for (const item of (data.results || [])) {
         const rowCls = item.success ? 'rec-row-ok' : 'rec-row-fail';
         const details = (item.targets || []).length
-            ? item.targets.map(t => `${escHtml(t.type)} ${escHtml(t.name)} ${t.success ? '✓' : '✗'}`).join('<br>')
+            ? item.targets.map(t => `${escHtml(t.type)} ${escHtml(t.name)} ${t.success ? '✓' : '✗'}` +
+                (t.error ? ` <span class="text-danger">(${escHtml(t.error)})</span>` : '')).join('<br>')
             : '<span class="text-muted">—</span>';
 
         html += `<tr class="${rowCls}">
@@ -1151,7 +1355,7 @@ function appendDeployRow(item, idx, total) {
         </button>`;
     }
 
-    const actionCell = `${buildDeleteBtn(aRec, '@')}${buildDeleteBtn(cRec, 'www')}` || '<span class="text-muted">—</span>';
+    const actionCell = `${buildDeleteBtn(aRec, aRec?.name || '@')}${buildDeleteBtn(cRec, cRec?.name || 'www')}` || '<span class="text-muted">—</span>';
 
     const tr = document.createElement('tr');
     tr.className = rowCls;
@@ -1199,9 +1403,9 @@ function renderDeployResult(data) {
                 <tr>
                     <th>Domain</th>
                     <th>Zone</th>
-                    <th>A Record (@)</th>
+                    <th>A Record</th>
                     <th>Proxy A</th>
-                    <th>CNAME (www)</th>
+                    <th>CNAME (www.&lt;hostname&gt;)</th>
                     <th>Proxy CNAME</th>
                     <th>Always HTTPS</th>
                     <th>Thao tác</th>
@@ -1253,7 +1457,7 @@ function renderDeployResult(data) {
             </button>`;
         };
 
-        const actionCell = `${buildDeleteBtn(aRec, '@')}${buildDeleteBtn(cRec, 'www')}` || '<span class="text-muted">—</span>';
+        const actionCell = `${buildDeleteBtn(aRec, aRec?.name || '@')}${buildDeleteBtn(cRec, cRec?.name || 'www')}` || '<span class="text-muted">—</span>';
 
         html += `<tr class="${rowCls}">
             <td><code>${escHtml(item.domain)}</code></td>

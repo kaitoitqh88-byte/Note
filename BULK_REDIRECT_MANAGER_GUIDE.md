@@ -1,7 +1,7 @@
 # Cloudflare Bulk Redirect Manager - Hướng dẫn sử dụng
 
 ## Tổng quan
-**Cloudflare Bulk Redirect Manager** là công cụ tiên tiến để quản lý hàng loạt redirect 301/302 sử dụng **Cloudflare Rulesets API**. Được thiết kế với giao diện trực quan, tiến trình real-time và khả năng xử lý nhiều domain cùng lúc.
+**Cloudflare Bulk Redirect Manager** là công cụ quản lý hàng loạt redirect 301/302 qua **Cloudflare Rulesets API** hoặc **Page Rules**. Được thiết kế với giao diện trực quan, tiến trình real-time và khả năng xử lý nhiều domain cùng lúc.
 
 ## Đặc điểm nổi bật
 
@@ -14,13 +14,14 @@
 ### ⚡ Luồng xử lý tự động
 1. **Lấy Zone ID** từ domain name
 2. **Liệt kê Rulesets** hiện có để tìm quy tắc cũ  
-3. **Xóa Rules cũ** (tùy chọn) để tránh xung đột
-4. **Tạo Ruleset mới** với cấu hình 301/302 redirect
+3. Công cụ tự động dọn rule trùng lặp trước khi tạo
+4. **Thêm Redirect Rule vào Ruleset hiện có** (hoặc tạo Ruleset nếu zone chưa có) với cấu hình 301/302
 
 ### 💎 Tính năng core
 - ✅ Bulk Operations (hàng loạt)
 - ✅ Smart Validation (xác thực thông minh)
 - ✅ Auto Clean Old Rules (tự động dọn dẹp)
+- ✅ Reuse Redirect Ruleset hiện có, không xóa rule khác khi thêm subdomain mới
 - ✅ Path & Query Preservation (giữ nguyên đường dẫn)
 - ✅ Export Results (xuất kết quả CSV)
 - ✅ Error Handling (xử lý lỗi chi tiết)
@@ -32,11 +33,12 @@
 #### **Input Area**
 - **Domains Input**: Nhập danh sách domain (mỗi domain một dòng)
 - **Target URL**: URL đích cho redirect  
+- **Cách tạo redirect**: Rulesets (mặc định) hoặc Page Rule
 - **Settings**: Các tùy chọn cấu hình
 
 #### **Action Bar** 
 ```
-[Kiểm tra Zones] [Check Rules cũ] [Tạo 301 Redirect] [Xóa Rules cũ] [Xuất kết quả]
+[Kiểm tra Zones] [Check Rules cũ] [Tạo 301 Redirect] [Xóa Rules trùng lặp] [Xóa Redirect Rules] [Xuất kết quả]
 ```
 
 #### **Progress Section**
@@ -53,6 +55,15 @@
 - Columns: Domain, Zone ID, Rules cũ xóa, Rule mới, Trạng thái, Chi tiết
 
 ### 2. Quy trình thực hiện 
+
+#### **Khai báo Canonical cho nhiều domain**
+- Nhập danh sách domain nguồn, mỗi domain một dòng.
+- Nhập URL canonical đầy đủ tại ô **URL đích** (ví dụ `https://8kbetalf.com/`).
+- Chọn **Khai báo Canonical**.
+- Công cụ thêm response header `Link: <URL canonical>; rel="canonical"` bằng Cloudflare **Transform Rules** cho từng hostname nguồn; mọi path trên hostname đó sẽ nhận cùng URL canonical và không bị redirect.
+- Rule được thêm vào phase `http_response_headers_transform`, giữ nguyên các rule Transform Rules khác và cập nhật rule Canonical do công cụ quản lý nếu URL thay đổi.
+- Token Cloudflare cần quyền ghi **Transform Rules** cho zone.
+- Nếu API báo `request is not authorized`, cấp cho token quyền **Zone → Transform Rules → Edit** (API permission: **Zone Transform Rules Write**) và xác nhận zone được chọn trong phần **Zone Resources**. Cập nhật token trong cấu hình ứng dụng rồi chạy lại.
 
 #### **Bước 1: Kiểm tra Domain**
 ```
@@ -115,8 +126,27 @@ Results:
   - `domain.com?utm=source` → `newsite.com?utm=source` ✓
 
 #### **Auto Clean Rules**
-- Tự động tìm và xóa redirect rulesets cũ trước khi tạo mới
-- Tránh xung đột và đảm bảo performance
+- Nút **Xóa Rules trùng lặp** chỉ xóa rule có cùng cấu hình (source/pattern, target/action và status), giữ lại một bản
+- Nút **Xóa Redirect Rules** xóa toàn bộ Rulesets trong phase Redirect Rules cho zone đã nhập; Page Rules và các phase Rules khác được giữ nguyên
+- Các rule khác cấu hình, dù cùng zone, vẫn được giữ nguyên
+- Khi tạo redirect, công cụ tự dọn các bản trùng trong Rulesets và Page Rules; Ruleset chỉ bị xóa nếu sau khi dọn trùng không còn rule nào
+- Page Rule chỉ dọn bản trùng cùng hostname; nếu có một redirect Page Rule khác cấu hình, công cụ cập nhật tại chỗ thay vì xóa rule
+- Nếu có nhiều rule xung đột hoặc rule hiện tại chứa action khác redirect, công cụ giữ nguyên và báo lỗi để tránh ghi đè cấu hình ngoài ý muốn
+- Nếu Page Rule cùng hostname đã có cấu hình đích giống hệt, công cụ dùng lại rule đó thay vì tạo thêm bản trùng
+
+#### **Redirect subdomain bằng Page Rule**
+- Chọn **Page Rule** ở mục “Cách tạo redirect”
+- Ví dụ: `tv2.kumpul21.app` → `https://autodiscover.tweenk.me/`
+- Công cụ tự tìm zone cha `kumpul21.app` và tạo Page Rule cho `tv2.kumpul21.app/*`
+- Khi bật **Giữ nguyên Path**, đường dẫn được nối vào URL đích; tắt tùy chọn để mọi request chuyển về đúng URL đích
+- DNS của subdomain phải được proxy qua Cloudflare; việc tạo rule cũng phụ thuộc quota Page Rules của zone
+
+#### **Redirect subdomain bằng Rulesets**
+- Chọn **Rulesets** ở mục “Cách tạo redirect” (đây là lựa chọn mặc định; không tiêu thụ quota Page Rules)
+- Ví dụ: `tv2.kumpul21.app` → `https://autodiscover.tweenk.me/`
+- Công cụ tự tìm zone cha `kumpul21.app` rồi thêm rule vào Redirect Rules ruleset hiện có (hoặc tạo ruleset nếu chưa có), với điều kiện `(http.host eq "tv2.kumpul21.app")`
+- Bật **Mọi request của hostname nguồn** để áp dụng cho mọi path của đúng hostname đã nhập; hostname khác trong zone không bị ảnh hưởng
+- Bật **Giữ nguyên Path** để chuyển tiếp path; bật **Giữ nguyên Query parameters** nếu cần giữ query string
 
 ## API Integration
 
@@ -134,6 +164,9 @@ POST /zones/{zone_id}/rulesets
   "phase": "http_request_dynamic_redirect",
   "rules": [...]
 }
+
+// Update the existing zone entrypoint ruleset when adding redirect rules
+PUT /zones/{zone_id}/rulesets/{ruleset_id}
 
 // Delete ruleset
 DELETE /zones/{zone_id}/rulesets/{ruleset_id}
@@ -277,7 +310,7 @@ Truy cập từ **Security Manager** → **Redirect Rules** tab → **[Mở Bulk
 ## Changelog
 
 ### Version 2.0.0 (Current)
-- ✨ **NEW**: Sử dụng Cloudflare Rulesets API thay vì Page Rules
+- ✨ **NEW**: Hỗ trợ Cloudflare Page Rules cho redirect hostname/subdomain bên cạnh Rulesets API
 - ✨ **NEW**: Real-time progress tracking với live console
 - ✨ **NEW**: Bulk operations với concurrent processing
 - ✨ **NEW**: Smart validation và auto-cleanup

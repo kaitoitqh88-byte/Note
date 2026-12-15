@@ -124,6 +124,96 @@ final class CloudflareSslClient
         );
     }
 
+    public function createOriginCertificate(array $hostnames, int $validityDays = 5475): array
+    {
+        if ($hostnames === [] || count($hostnames) > 200) {
+            throw new InvalidArgumentException('Origin Certificate requires between 1 and 200 hostnames.');
+        }
+        foreach ($hostnames as $hostname) {
+            if (!is_string($hostname)) {
+                throw new InvalidArgumentException('Origin Certificate hostnames must be strings.');
+            }
+            $this->validateOriginCertificateHostname($hostname);
+        }
+        if (!in_array($validityDays, [7, 30, 90, 365, 730, 1095, 5475], true)) {
+            throw new InvalidArgumentException('Select a supported Origin Certificate validity period.');
+        }
+        if (!function_exists('openssl_pkey_new')
+            || !function_exists('openssl_pkey_export')
+            || !function_exists('openssl_csr_new')
+            || !function_exists('openssl_csr_export')) {
+            throw new RuntimeException('The PHP OpenSSL extension is required to create an Origin Certificate key.');
+        }
+
+        $configPath = tempnam(sys_get_temp_dir(), 'origin-ca-');
+        if ($configPath === false) {
+            throw new RuntimeException('Could not prepare the Origin Certificate request.');
+        }
+        try {
+            $config = "[ req ]\n"
+                . "default_bits = 2048\n"
+                . "distinguished_name = req_dn\n"
+                . "req_extensions = req_ext\n"
+                . "prompt = no\n"
+                . "[ req_dn ]\n"
+                . "[ req_ext ]\n"
+                . "subjectAltName = @alt_names\n"
+                . "[ alt_names ]\n";
+            foreach (array_values(array_unique($hostnames)) as $index => $hostname) {
+                $dnsIndex = $index + 1;
+                $config .= 'DNS.' . $dnsIndex . ' = ' . $hostname . "\n";
+            }
+            if (file_put_contents($configPath, $config, LOCK_EX) === false || !chmod($configPath, 0600)) {
+                throw new RuntimeException('Could not prepare the Origin Certificate request.');
+            }
+            $key = openssl_pkey_new([
+                'private_key_type' => OPENSSL_KEYTYPE_RSA,
+                'private_key_bits' => 2048,
+                'config' => $configPath,
+            ]);
+            if ($key === false || !openssl_pkey_export($key, $privateKey, null, ['config' => $configPath])) {
+                throw new RuntimeException('Could not generate the private key for the Origin Certificate.');
+            }
+            $csr = openssl_csr_new(
+                ['commonName' => $hostnames[0]],
+                $key,
+                ['config' => $configPath, 'req_extensions' => 'req_ext', 'digest_alg' => 'sha256']
+            );
+            if ($csr === false || !openssl_csr_export($csr, $csrPem)) {
+                throw new RuntimeException('Could not generate the Certificate Signing Request.');
+            }
+        } finally {
+            unlink($configPath);
+        }
+
+        $response = $this->request('POST', 'certificates', [
+            'hostnames' => array_values(array_unique($hostnames)),
+            'requested_validity' => $validityDays,
+            'request_type' => 'origin-rsa',
+            'csr' => $csrPem,
+        ]);
+        $result = $response['result'] ?? null;
+        if (!is_array($result)
+            || !is_string($result['certificate'] ?? null)
+            || !is_string($result['id'] ?? null)
+            || !preg_match('/^[a-f0-9-]{16,64}$/i', $result['id'])
+            || trim($result['certificate']) === '') {
+            throw new RuntimeException('Cloudflare did not return a valid Origin Certificate.');
+        }
+
+        $result['private_key'] = $privateKey;
+        return $result;
+    }
+
+    public function revokeOriginCertificate(string $certificateId): void
+    {
+        if (!preg_match('/^[a-f0-9-]{16,64}$/i', $certificateId)) {
+            throw new InvalidArgumentException('Cloudflare returned an invalid Origin Certificate ID.');
+        }
+
+        $this->request('DELETE', 'certificates/' . rawurlencode($certificateId));
+    }
+
     private function request(string $method, string $path, ?array $payload = null): array
     {
         if (!function_exists('curl_init')) {
@@ -206,16 +296,38 @@ final class CloudflareSslClient
         }
         $configuredPath = trim($configuredPath);
 
-        if ($configuredPath === '') {
-            return null;
-        }
-        if (!is_file($configuredPath) || !is_readable($configuredPath)) {
+        if ($configuredPath !== '') {
+            if (is_file($configuredPath) && is_readable($configuredPath)) {
+                return $configuredPath;
+            }
             throw new RuntimeException(
                 'The configured TLS CA bundle is missing or unreadable. Check MINI_WP_CA_BUNDLE, curl.cainfo or openssl.cafile.'
             );
         }
 
-        return $configuredPath;
+        $phpDirectories = [dirname(PHP_BINARY), PHP_BINDIR];
+        $extensionDirectory = (string) ini_get('extension_dir');
+        if ($extensionDirectory !== '') {
+            $phpDirectories[] = dirname($extensionDirectory);
+        }
+        $candidatePaths = [];
+        foreach (array_unique($phpDirectories) as $phpDirectory) {
+            $candidatePaths[] = rtrim($phpDirectory, '\\/') . DIRECTORY_SEPARATOR
+                . 'extras' . DIRECTORY_SEPARATOR . 'ssl' . DIRECTORY_SEPARATOR . 'cacert.pem';
+        }
+        $candidatePaths = array_merge($candidatePaths, [
+            '/etc/ssl/certs/ca-certificates.crt',
+            '/etc/pki/tls/certs/ca-bundle.crt',
+            '/etc/ssl/ca-bundle.pem',
+            '/usr/local/share/certs/ca-root-nss.crt',
+        ]);
+        foreach ($candidatePaths as $candidatePath) {
+            if (is_file($candidatePath) && is_readable($candidatePath)) {
+                return $candidatePath;
+            }
+        }
+
+        return null;
     }
 
     private function validateZoneId(string $zoneId): void
@@ -230,5 +342,20 @@ final class CloudflareSslClient
         if (!preg_match('/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])$/i', $domain)) {
             throw new InvalidArgumentException('Enter a valid domain name for Cloudflare.');
         }
+    }
+
+    private function validateOriginCertificateHostname(string $hostname): void
+    {
+        if (strpos($hostname, '*') !== false) {
+            if (strpos($hostname, '*.') !== 0 || substr_count($hostname, '*') !== 1) {
+                throw new InvalidArgumentException('Origin Certificate wildcard hostnames must use the *.<domain> format.');
+            }
+            $hostname = substr($hostname, 2);
+        }
+        if (filter_var($hostname, FILTER_VALIDATE_IP) !== false) {
+            throw new InvalidArgumentException('Cloudflare Origin Certificates cannot include IP addresses.');
+        }
+
+        $this->validateDomain($hostname);
     }
 }

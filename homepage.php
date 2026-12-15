@@ -173,6 +173,40 @@
             width: 20px;
             margin-right: 8px;
         }
+
+        .homepage-favorites-list {
+            display: grid;
+            gap: 0.5rem;
+        }
+
+        .homepage-favorite-item {
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+        }
+
+        .homepage-favorite-link {
+            flex: 1;
+            min-width: 0;
+        }
+
+        .homepage-favorite-remove {
+            border: 0;
+            background: transparent;
+            color: #ff6b6b;
+            padding: 0.25rem 0.4rem;
+        }
+
+        .homepage-favorite-empty,
+        .homepage-favorite-error {
+            color: rgba(255, 255, 255, 0.65);
+            font-size: 0.85rem;
+            margin: 0;
+        }
+
+        .homepage-favorite-error {
+            color: #ff8a8a;
+        }
         
         /* Mobile Responsive */
         @media (max-width: 767px) {
@@ -267,6 +301,24 @@
                     <a href="cache_manager.php" class="sidebar-link">
                         <i class="fas fa-tachometer-alt"></i>Cache Manager
                     </a>
+                </div>
+
+                <!-- Frequently used and important functions -->
+                <div class="sidebar-section">
+                    <div class="d-flex justify-content-between align-items-center">
+                        <h6 class="sidebar-title mb-2">
+                            <i class="fas fa-star me-2"></i>Chức năng quan trọng
+                        </h6>
+                        <button type="button" class="btn btn-link btn-sm text-warning p-0 mb-2"
+                                id="clear-homepage-favorites" aria-label="Xóa tất cả chức năng đã ghim">
+                            Xóa tất cả
+                        </button>
+                    </div>
+                    <div class="homepage-favorites-list" id="homepage-favorites-list" aria-live="polite">
+                        <p class="homepage-favorite-empty">
+                            Chưa có chức năng nào. Nhấn “Ghim” ở chức năng bạn thường dùng.
+                        </p>
+                    </div>
                 </div>
                 
                 <!-- Management Tools -->
@@ -551,6 +603,9 @@
                             <p class="card-text text-muted">
                                 Quản lý WAF rules, Firewall, Page Rules và các lớp bảo mật Cloudflare.
                             </p>
+                            <a href="security_manager.php" class="btn btn-danger">
+                                <i class="fas fa-arrow-right"></i> Mở Security Manager
+                            </a>
                         </div>
                     </div>
                 </div>

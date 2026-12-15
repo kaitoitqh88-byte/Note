@@ -6,10 +6,13 @@ require_once dirname(__DIR__) . '/vendor/autoload.php';
 require_once __DIR__ . '/src/WpCliInterface.php';
 require_once __DIR__ . '/src/AaPanelClient.php';
 require_once __DIR__ . '/src/CloudflareSslClient.php';
+require_once __DIR__ . '/src/OriginCertificateDomainList.php';
 require_once __DIR__ . '/src/CloudflareTokenStore.php';
 require_once __DIR__ . '/src/MiniWpRunLogger.php';
 require_once __DIR__ . '/src/WpCli.php';
 require_once __DIR__ . '/src/RemoteWpCli.php';
+require_once __DIR__ . '/src/RemoteOriginCertificateInstaller.php';
+require_once __DIR__ . '/src/SiteMigrator.php';
 require_once __DIR__ . '/src/VpsProfileRepository.php';
 require_once __DIR__ . '/src/WordPressInstaller.php';
 

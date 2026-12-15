@@ -101,6 +101,33 @@ if (!function_exists('isActiveMainPage')) {
         color: #00ff00;
         margin-left: 0.5rem;
     }
+    .sidebar-nav .menu-item,
+    .sidebar-nav .submenu-item {
+        position: relative;
+    }
+    .sidebar-nav .menu-link:not(.submenu-toggle),
+    .sidebar-nav .submenu-link {
+        padding-right: 44px !important;
+    }
+    .menu-pin-toggle {
+        position: absolute;
+        top: 8px;
+        right: 9px;
+        z-index: 2;
+        border: 0;
+        background: transparent;
+        color: #8a8a8a;
+        cursor: pointer;
+        padding: 3px 6px;
+        line-height: 1;
+    }
+    .submenu-item > .menu-pin-toggle {
+        top: 3px;
+        right: 5px;
+    }
+    .menu-pin-toggle[aria-pressed="true"] {
+        color: #ffd166;
+    }
     @media (max-width: 991px) {
         .sidebar-nav {
             width: 100vw;
@@ -119,6 +146,16 @@ if (!function_exists('isActiveMainPage')) {
     </div>
     <div class="sidebar-content">
         <ul class="sidebar-menu">
+            <li class="menu-item has-submenu" id="pinnedFunctionsMenu" style="display: none;">
+                <a class="menu-link submenu-toggle" href="#" data-bs-toggle="collapse"
+                    data-bs-target="#pinnedFunctionsSubmenu" aria-expanded="true">
+                    <span class="menu-text"><i class="fas fa-star me-2" aria-hidden="true"></i>Menu đã ghim</span>
+                    <span class="submenu-arrow">▲</span>
+                </a>
+                <div class="collapse submenu show" id="pinnedFunctionsSubmenu">
+                    <ul class="submenu-list" id="pinnedFunctionsList"></ul>
+                </div>
+            </li>
             <li class="menu-item">
                 <a class="menu-link <?= isActiveMainPage('homepage', $currentPage) ? 'active' : '' ?>" href="<?= $urlPrefix ?>homepage.php">
                     <span class="menu-text"><b>1.</b> Trang Chủ</span>
@@ -148,6 +185,18 @@ if (!function_exists('isActiveMainPage')) {
                             <a class="submenu-link" href="<?= $urlPrefix ?>vps_manager.php"><b>4.1</b> VPS Manager</a>
                         </li>
                         <li class="submenu-item">
+                            <a class="submenu-link <?= isActiveMainPage('aapanel_site_scanner', $currentPage) ? 'active' : '' ?>" href="<?= $urlPrefix ?>aapanel_site_scanner.php"><b>4.10</b> aaPanel Site Scanner</a>
+                        </li>
+                        <li class="submenu-item">
+                            <a class="submenu-link <?= isActiveMainPage('aapanel_service_monitor', $currentPage) ? 'active' : '' ?>" href="<?= $urlPrefix ?>aapanel_service_monitor.php"><b>4.11</b> aaPanel Service Monitor</a>
+                        </li>
+                        <li class="submenu-item">
+                            <a class="submenu-link <?= isActiveMainPage('cron_manager', $currentPage) ? 'active' : '' ?>" href="<?= $urlPrefix ?>cron_manager.php"><b>4.12</b> Quản lý Cron Job</a>
+                        </li>
+                        <li class="submenu-item">
+                            <a class="submenu-link <?= isActiveMainPage('site_attack_blocker', $currentPage) ? 'active' : '' ?>" href="<?= $urlPrefix ?>site_attack_blocker.php"><b>4.13</b> Chặn tấn công Website</a>
+                        </li>
+                        <li class="submenu-item">
                             <a class="submenu-link <?= isActiveMainPage('runterminal', $currentPage) ? 'active' : '' ?>" href="<?= $urlPrefix ?>IDNPunycodeConverter/runterminal.php"><b>4.2</b> SSH Multi Terminal</a>
                         </li>
                         <li class="submenu-item">
@@ -158,6 +207,9 @@ if (!function_exists('isActiveMainPage')) {
                         </li>
                         <li class="submenu-item">
                             <a class="submenu-link <?= isActiveMainPage('auto301_wp', $currentPage) ? 'active' : '' ?>" href="<?= $urlPrefix ?>auto301_wp.php"><b>4.8</b> Tạo WordPress (Auto 301)</a>
+                        </li>
+                        <li class="submenu-item">
+                            <a class="submenu-link <?= isActiveMainPage('mini-wp-toolkit', $currentPage) ? 'active' : '' ?>" href="/mini-wp-toolkit/index.php"><b>4.9</b> Mini WP Toolkit</a>
                         </li>
                         <li class="submenu-item">
                             <a class="submenu-link <?= isActiveMainPage('resetpassword_web', $currentPage) ? 'active' : '' ?>" href="<?= $urlPrefix ?>resetpassword_web.php"><b>4.5</b> Reset Password Web</a>
@@ -259,6 +311,7 @@ document.addEventListener('DOMContentLoaded', function() {
         sidebarNav.classList.toggle('active');
         sidebarOverlay.classList.toggle('active');
         mainWrapper.classList.toggle('sidebar-open');
+        sidebarToggle.setAttribute('aria-expanded', String(sidebarNav.classList.contains('active')));
     }
 
     // Close sidebar function
@@ -266,7 +319,135 @@ document.addEventListener('DOMContentLoaded', function() {
         sidebarNav.classList.remove('active');
         sidebarOverlay.classList.remove('active');
         mainWrapper.classList.remove('sidebar-open');
+        if (sidebarToggle) sidebarToggle.setAttribute('aria-expanded', 'false');
     }
+
+    function renderPinnedFunctions() {
+        const pinnedMenu = document.getElementById('pinnedFunctionsMenu');
+        const pinnedList = document.getElementById('pinnedFunctionsList');
+        pinnedList.replaceChildren();
+        let favorites = [];
+
+        try {
+            const storedFavorites = window.localStorage.getItem('homepageFavoriteFunctions');
+            favorites = storedFavorites ? JSON.parse(storedFavorites) : [];
+            if (!Array.isArray(favorites)) {
+                throw new Error('Dữ liệu menu đã ghim không hợp lệ.');
+            }
+
+            const defaultsVersionKey = 'homepagePinnedMenuDefaultsVersion';
+            if (window.localStorage.getItem(defaultsVersionKey) !== '1') {
+                if (!favorites.some(favorite => favorite && favorite.href === '/mini-wp-toolkit/index.php')) {
+                    favorites.unshift({
+                        href: '/mini-wp-toolkit/index.php',
+                        title: '4.9 Mini WP Toolkit',
+                        icon: 'fas fa-window-maximize'
+                    });
+                }
+                window.localStorage.setItem('homepageFavoriteFunctions', JSON.stringify(favorites));
+                window.localStorage.setItem(defaultsVersionKey, '1');
+            }
+
+            const seenHrefs = new Set();
+            favorites.forEach(favorite => {
+                if (!favorite || typeof favorite.title !== 'string' || typeof favorite.href !== 'string') return;
+
+                const url = new URL(favorite.href, window.location.href);
+                if (url.origin !== window.location.origin || !['http:', 'https:'].includes(url.protocol)) return;
+
+                const href = `${url.pathname}${url.search}${url.hash}`;
+                if (seenHrefs.has(href)) return;
+                seenHrefs.add(href);
+
+                const item = document.createElement('li');
+                item.className = 'submenu-item';
+                const link = document.createElement('a');
+                link.className = 'submenu-link';
+                link.href = href;
+                link.textContent = favorite.title;
+                link.addEventListener('click', () => {
+                    if (window.innerWidth <= 768) {
+                        setTimeout(closeSidebar, 150);
+                    }
+                });
+                item.appendChild(link);
+                pinnedList.appendChild(item);
+            });
+
+            pinnedMenu.style.display = pinnedList.children.length > 0 ? '' : 'none';
+        } catch (error) {
+            const item = document.createElement('li');
+            item.className = 'submenu-item submenu-header';
+            item.textContent = `Không tải được menu đã ghim: ${error.message}`;
+            pinnedList.appendChild(item);
+            pinnedMenu.style.display = '';
+        }
+
+        updateMenuPinButtons(favorites);
+    }
+
+    function updateMenuPinButtons(favorites) {
+        sidebarNav.querySelectorAll('.menu-link:not(.submenu-toggle), .submenu-link').forEach(link => {
+            const rawHref = link.getAttribute('href');
+            if (!rawHref || rawHref === '#') return;
+
+            let url;
+            try {
+                url = new URL(rawHref, window.location.href);
+            } catch (error) {
+                return;
+            }
+            if (url.origin !== window.location.origin || !['http:', 'https:'].includes(url.protocol)) return;
+
+            const href = `${url.pathname}${url.search}${url.hash}`;
+            let button = link.nextElementSibling;
+            if (!button || !button.classList.contains('menu-pin-toggle')) {
+                button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'menu-pin-toggle';
+                link.insertAdjacentElement('afterend', button);
+                button.addEventListener('click', event => {
+                    event.preventDefault();
+                    event.stopPropagation();
+
+                    const alreadyPinned = favorites.some(favorite => favorite.href === href);
+                    const updatedFavorites = alreadyPinned
+                        ? favorites.filter(favorite => favorite.href !== href)
+                        : favorites.concat({
+                            href: href,
+                            title: link.textContent.trim().replace(/\s+/g, ' '),
+                            icon: link.querySelector('i') ? link.querySelector('i').className : 'fas fa-star'
+                        });
+
+                    try {
+                        window.localStorage.setItem('homepageFavoriteFunctions', JSON.stringify(updatedFavorites));
+                        window.dispatchEvent(new Event('homepageFavoritesUpdated'));
+                    } catch (error) {
+                        const message = document.createElement('li');
+                        message.className = 'submenu-item submenu-header';
+                        message.textContent = `Không thể cập nhật menu ghim: ${error.message}`;
+                        pinnedList.replaceChildren(message);
+                        pinnedMenu.style.display = '';
+                    }
+                });
+            }
+
+            button.dataset.favoriteHref = href;
+            const isPinned = favorites.some(favorite => favorite.href === href);
+            button.textContent = isPinned ? '★' : '☆';
+            button.title = isPinned ? 'Bỏ ghim khỏi Menu đã ghim' : 'Ghim vào Menu đã ghim';
+            button.setAttribute('aria-label', `${button.title}: ${link.textContent.trim()}`);
+            button.setAttribute('aria-pressed', String(isPinned));
+        });
+    }
+
+    renderPinnedFunctions();
+    window.addEventListener('homepageFavoritesUpdated', renderPinnedFunctions);
+    window.addEventListener('storage', event => {
+        if (event.key === 'homepageFavoriteFunctions' || event.key === null) {
+            renderPinnedFunctions();
+        }
+    });
 
     // Event listeners
     if (sidebarToggle) {

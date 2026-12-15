@@ -226,7 +226,19 @@ class CloudflareAPI {
             ];
             
             if (is_array($decodedResponse) && isset($decodedResponse['errors'])) {
-                $errorMsg = "Cloudflare API Error: " . json_encode($decodedResponse['errors']);
+                $apiMessages = [];
+                foreach (array_merge(
+                    is_array($decodedResponse['errors']) ? $decodedResponse['errors'] : [],
+                    is_array($decodedResponse['messages'] ?? null) ? $decodedResponse['messages'] : []
+                ) as $apiError) {
+                    if (!empty($apiError['message'])) {
+                        $apiMessages[] = $apiError['message'];
+                    }
+                }
+                $errorMsg = "Cloudflare API Error: " . implode(' | ', array_unique($apiMessages));
+                if ($errorMsg === 'Cloudflare API Error: ') {
+                    $errorMsg .= json_encode($decodedResponse['errors']);
+                }
             } else {
                 $errorMsg = "HTTP Error {$httpCode}";
                 if ($httpCode == 502) {
@@ -3292,9 +3304,164 @@ class CloudflareAPI {
             ];
         }
     }
+
+    /**
+     * Set a canonical Link response header for one hostname using Transform Rules.
+     */
+    public function setCanonicalLinkHeader($zoneId, $domain, $canonicalUrl) {
+        try {
+            $domain = $this->normalizeDomainToAscii($domain);
+            if (!preg_match('/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?))*$/i', $domain)) {
+                throw new Exception('Invalid source domain');
+            }
+
+            $canonicalUrl = trim((string)$canonicalUrl);
+            $urlParts = parse_url($canonicalUrl);
+            if (!is_array($urlParts)
+                || !in_array(strtolower($urlParts['scheme'] ?? ''), ['http', 'https'], true)
+                || empty($urlParts['host'])
+                || isset($urlParts['user'])
+                || isset($urlParts['pass'])
+                || isset($urlParts['fragment'])
+                || !filter_var($canonicalUrl, FILTER_VALIDATE_URL)
+                || preg_match('/[\r\n<>]/', $canonicalUrl)) {
+                throw new Exception('Canonical URL must be an absolute HTTP or HTTPS URL without credentials or a fragment');
+            }
+
+            $phase = 'http_response_headers_transform';
+            $ruleDescription = "Canonical Link header: {$domain}";
+            $canonicalRule = [
+                'expression' => '(http.host eq "' . $domain . '")',
+                'action' => 'rewrite',
+                'action_parameters' => [
+                    'headers' => [
+                        'Link' => [
+                            'operation' => 'set',
+                            'value' => '<' . $canonicalUrl . '>; rel="canonical"'
+                        ]
+                    ]
+                ],
+                'description' => $ruleDescription,
+                'enabled' => true
+            ];
+
+            $rulesetsResponse = $this->getRulesets($zoneId, false);
+            if (empty($rulesetsResponse['success'])) {
+                throw new Exception($rulesetsResponse['error'] ?? 'Failed to list zone rulesets');
+            }
+
+            $headerRuleset = null;
+            foreach ($rulesetsResponse['result'] ?? [] as $ruleset) {
+                if (($ruleset['phase'] ?? '') === $phase) {
+                    $headerRuleset = $ruleset;
+                    break;
+                }
+            }
+
+            if (!$headerRuleset) {
+                $createResponse = $this->makeRequest("zones/{$zoneId}/rulesets", 'POST', [
+                    'name' => 'Response Header Transform Rules',
+                    'description' => 'Canonical Link headers managed by Note',
+                    'kind' => 'zone',
+                    'phase' => $phase,
+                    'rules' => [$canonicalRule]
+                ], false);
+                if (empty($createResponse['success'])) {
+                    throw new Exception($createResponse['errors'][0]['message'] ?? 'Failed to create response header ruleset');
+                }
+
+                $this->clearCache('rulesets');
+                $this->clearCache('ruleset_details');
+                $createdRuleset = $createResponse['result'] ?? [];
+                $createdRules = $createdRuleset['rules'] ?? [];
+                $createdRule = $createdRules ? end($createdRules) : [];
+
+                return [
+                    'success' => true,
+                    'action' => 'ruleset_created',
+                    'zone_id' => $zoneId,
+                    'ruleset_id' => $createdRuleset['id'] ?? null,
+                    'rule_id' => $createdRule['id'] ?? null,
+                    'header_value' => $canonicalRule['action_parameters']['headers']['Link']['value']
+                ];
+            }
+
+            if (empty($headerRuleset['id'])) {
+                throw new Exception('Response header ruleset is missing its ID');
+            }
+
+            $details = $this->getRuleset($zoneId, $headerRuleset['id'], false);
+            if (empty($details['success']) || !isset($details['result']['rules']) || !is_array($details['result']['rules'])) {
+                throw new Exception($details['error'] ?? 'Failed to read response header rules');
+            }
+
+            $ruleset = $details['result'];
+            $rules = $ruleset['rules'];
+            $managedIndexes = [];
+            foreach ($rules as $index => $rule) {
+                if (($rule['description'] ?? '') === $ruleDescription) {
+                    $managedIndexes[] = $index;
+                }
+            }
+
+            if (count($managedIndexes) === 1) {
+                $existingRule = $rules[$managedIndexes[0]];
+                $sameRule = ($existingRule['expression'] ?? '') === $canonicalRule['expression']
+                    && ($existingRule['action'] ?? '') === $canonicalRule['action']
+                    && ($existingRule['action_parameters'] ?? []) === $canonicalRule['action_parameters']
+                    && !empty($existingRule['enabled']);
+                if ($sameRule) {
+                    return [
+                        'success' => true,
+                        'action' => 'reused',
+                        'zone_id' => $zoneId,
+                        'ruleset_id' => $headerRuleset['id'],
+                        'rule_id' => $existingRule['id'] ?? null,
+                        'header_value' => $canonicalRule['action_parameters']['headers']['Link']['value']
+                    ];
+                }
+            }
+
+            $action = $managedIndexes ? 'updated' : 'rule_added';
+            if ($managedIndexes) {
+                $firstIndex = array_shift($managedIndexes);
+                $rules[$firstIndex] = $canonicalRule;
+                foreach (array_reverse($managedIndexes) as $index) {
+                    array_splice($rules, $index, 1);
+                }
+            } else {
+                $rules[] = $canonicalRule;
+            }
+
+            $updateResponse = $this->updateRulesetRules($zoneId, $ruleset, $rules);
+            if (empty($updateResponse['success'])) {
+                throw new Exception($updateResponse['error'] ?? 'Failed to update response header rules');
+            }
+
+            return [
+                'success' => true,
+                'action' => $action,
+                'zone_id' => $zoneId,
+                'ruleset_id' => $headerRuleset['id'],
+                'rule_id' => null,
+                'header_value' => $canonicalRule['action_parameters']['headers']['Link']['value']
+            ];
+        } catch (Exception $e) {
+            $errorMessage = $e->getMessage();
+            if (stripos($errorMessage, 'not authorized') !== false) {
+                $errorMessage .= '. Grant this API token Zone > Transform Rules > Edit (Zone Transform Rules Write) and include this zone in the token resources.';
+            }
+
+            return [
+                'success' => false,
+                'zone_id' => $zoneId,
+                'error' => $errorMessage
+            ];
+        }
+    }
     
     /**
-     * Create a new ruleset with redirect rules
+     * Add redirect rules to the zone entrypoint ruleset, creating it only when absent.
      */
     public function createRedirectRuleset($zoneId, $name, $description, $redirectRules) {
         try {
@@ -3323,8 +3490,12 @@ class CloudflareAPI {
                 
                 // Check if this is "All incoming requests" rule
                 if ($allIncoming) {
-                    // All incoming requests rule
-                    $expression = "true";
+                    $sourceHost = $this->normalizeDomainToAscii($sourceUrl);
+                    if (!preg_match('/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?))*$/i', $sourceHost)) {
+                        throw new Exception('Invalid source hostname for redirect');
+                    }
+
+                    $expression = '(http.host eq "' . $sourceHost . '")';
                     
                     // Build action parameters - use concat if preserve path, otherwise direct URL
                     if ($preservePath) {
@@ -3389,61 +3560,94 @@ class CloudflareAPI {
                 'phase' => 'http_request_dynamic_redirect',
                 'rules' => $rules
             ];
-            
-            $response = $this->makeRequest("zones/{$zoneId}/rulesets", 'POST', $rulesetData);
-            
-            if ($response && isset($response['success']) && $response['success']) {
-                // Clear cache
-                $this->clearCache('rulesets');
-                $this->clearCache('ruleset_details');
-                
-                return [
-                    'success' => true,
-                    'ruleset' => $response['result'],
-                    'zone_id' => $zoneId,
-                    'rules_created' => count($rules)
-                ];
-            } else {
-                // Check for quota limit error and try to clean up
-                $errorMessage = 'Failed to create ruleset';
-                if (isset($response['errors'][0]['message'])) {
-                    $errorMessage = $response['errors'][0]['message'];
-                    
-                    // If it's a quota limit error, try to delete all redirect rulesets and retry
-                    if (stripos($errorMessage, 'exceeded maximum number') !== false || 
-                        stripos($errorMessage, 'zone rulesets') !== false) {
-                        
-                        // Try to clean up all redirect rulesets
-                        $cleanupResult = $this->findAndDeleteRedirectRulesets($zoneId);
-                        if ($cleanupResult['success'] && ($cleanupResult['deleted_count'] ?? 0) > 0) {
-                            // Wait a moment for deletions to process
-                            sleep(1);
-                            
-                            // Retry creating the ruleset
-                            $retryResponse = $this->makeRequest("zones/{$zoneId}/rulesets", 'POST', $rulesetData);
-                            
-                            if ($retryResponse && isset($retryResponse['success']) && $retryResponse['success']) {
-                                $this->clearCache('rulesets');
-                                $this->clearCache('ruleset_details');
-                                
-                                return [
-                                    'success' => true,
-                                    'ruleset' => $retryResponse['result'],
-                                    'zone_id' => $zoneId,
-                                    'rules_created' => count($rules),
-                                    'note' => 'Created after cleanup of old rulesets'
-                                ];
-                            }
-                        }
+
+            $rulesetsResponse = $this->getRulesets($zoneId, false);
+            if (empty($rulesetsResponse['success'])) {
+                throw new Exception($rulesetsResponse['error'] ?? 'Failed to list zone rulesets');
+            }
+
+            $redirectRuleset = null;
+            foreach ($rulesetsResponse['result'] ?? [] as $existingRuleset) {
+                if (($existingRuleset['phase'] ?? '') === 'http_request_dynamic_redirect') {
+                    $redirectRuleset = $existingRuleset;
+                    break;
+                }
+            }
+
+            if ($redirectRuleset) {
+                if (empty($redirectRuleset['id'])) {
+                    throw new Exception('Redirect ruleset is missing its ID');
+                }
+
+                $details = $this->getRuleset($zoneId, $redirectRuleset['id'], false);
+                if (empty($details['success']) || !isset($details['result']['rules']) || !is_array($details['result']['rules'])) {
+                    throw new Exception($details['error'] ?? 'Failed to read existing Redirect Rules');
+                }
+
+                $existingRuleset = $details['result'];
+                $existingRules = $existingRuleset['rules'];
+                $seenFingerprints = [];
+                foreach ($existingRules as $existingRule) {
+                    $fingerprint = $this->getRedirectRuleFingerprint($existingRule);
+                    if ($fingerprint !== null) {
+                        $seenFingerprints[$fingerprint] = true;
                     }
                 }
-                
+
+                $rulesToAdd = [];
+                foreach ($rules as $rule) {
+                    $fingerprint = $this->getRedirectRuleFingerprint($rule);
+                    if ($fingerprint !== null && isset($seenFingerprints[$fingerprint])) {
+                        continue;
+                    }
+                    if ($fingerprint !== null) {
+                        $seenFingerprints[$fingerprint] = true;
+                    }
+                    $rulesToAdd[] = $rule;
+                }
+
+                if (!$rulesToAdd) {
+                    return [
+                        'success' => true,
+                        'action' => 'reused',
+                        'ruleset' => $existingRuleset,
+                        'zone_id' => $zoneId,
+                        'rules_created' => 0
+                    ];
+                }
+
+                $updatedRules = array_merge($existingRules, $rulesToAdd);
+                $updateResult = $this->updateRulesetRules($zoneId, $existingRuleset, $updatedRules);
+                if (empty($updateResult['success'])) {
+                    throw new Exception($updateResult['error'] ?? 'Failed to add rules to existing Redirect Rules');
+                }
+
+                $existingRuleset['rules'] = $updatedRules;
                 return [
-                    'success' => false,
-                    'error' => $errorMessage,
-                    'response' => $response
+                    'success' => true,
+                    'action' => 'rules_added',
+                    'ruleset' => $existingRuleset,
+                    'zone_id' => $zoneId,
+                    'rules_created' => count($rulesToAdd)
                 ];
             }
+
+            $response = $this->makeRequest("zones/{$zoneId}/rulesets", 'POST', $rulesetData);
+            if (!$response || empty($response['success'])) {
+                $errorMessage = $response['errors'][0]['message'] ?? 'Failed to create ruleset';
+                throw new Exception($errorMessage);
+            }
+
+            $this->clearCache('rulesets');
+            $this->clearCache('ruleset_details');
+
+            return [
+                'success' => true,
+                'action' => 'ruleset_created',
+                'ruleset' => $response['result'],
+                'zone_id' => $zoneId,
+                'rules_created' => count($rules)
+            ];
             
         } catch (Exception $e) {
             return [
@@ -3531,9 +3735,70 @@ class CloudflareAPI {
             ];
         }
     }
+
+    /**
+     * Delete all Cloudflare Redirect Rules rulesets in a zone.
+     */
+    public function deleteAllRedirectRulesets($zoneId) {
+        $rulesets = $this->getRulesets($zoneId, false);
+        if (empty($rulesets['success'])) {
+            return [
+                'success' => false,
+                'zone_id' => $zoneId,
+                'deleted_count' => 0,
+                'deleted_rulesets' => [],
+                'errors' => [[
+                    'name' => 'Redirect Rules',
+                    'error' => $rulesets['error'] ?? 'Failed to get rulesets'
+                ]]
+            ];
+        }
+
+        $deletedRulesets = [];
+        $errors = [];
+        foreach ($rulesets['result'] ?? [] as $ruleset) {
+            if (($ruleset['phase'] ?? '') !== 'http_request_dynamic_redirect') {
+                continue;
+            }
+
+            if (empty($ruleset['id'])) {
+                $errors[] = [
+                    'name' => $ruleset['name'] ?? 'Redirect Rules',
+                    'error' => 'Redirect ruleset is missing its ID'
+                ];
+                continue;
+            }
+
+            $deleteResult = $this->deleteRuleset($zoneId, $ruleset['id']);
+            if (!empty($deleteResult['success'])) {
+                $deletedRulesets[] = [
+                    'id' => $ruleset['id'],
+                    'name' => $ruleset['name'] ?? 'Redirect Rules',
+                    'cleared' => !empty($deleteResult['cleared'])
+                ];
+            } else {
+                $errors[] = [
+                    'id' => $ruleset['id'],
+                    'name' => $ruleset['name'] ?? 'Redirect Rules',
+                    'error' => $deleteResult['error'] ?? 'Failed to delete Redirect Rules ruleset'
+                ];
+            }
+
+            usleep(200000);
+        }
+
+        return [
+            'success' => empty($errors),
+            'zone_id' => $zoneId,
+            'deleted_count' => count($deletedRulesets),
+            'deleted_ruleset_count' => count($deletedRulesets),
+            'deleted_rulesets' => $deletedRulesets,
+            'errors' => $errors
+        ];
+    }
     
     /**
-     * Find and delete old redirect rulesets
+     * Remove exact duplicate redirect rules while preserving one copy of each.
      */
     public function findAndDeleteRedirectRulesets($zoneId, $namePattern = null) {
         try {
@@ -3548,8 +3813,9 @@ class CloudflareAPI {
             }
             
             $deletedRulesets = [];
-            $skippedRulesets = [];
+            $deletedRules = [];
             $errors = [];
+            $seenRuleFingerprints = [];
             
             foreach ($rulesets['result'] ?? [] as $ruleset) {
                 // Skip if not a redirect ruleset
@@ -3563,33 +3829,89 @@ class CloudflareAPI {
                 if ($namePattern && stripos($rulesetName, $namePattern) === false) {
                     continue;
                 }
-                
-                $deleteResult = $this->deleteRuleset($zoneId, $ruleset['id']);
-                
-                if ($deleteResult['success']) {
-                    $deletedRulesets[] = [
-                        'id' => $ruleset['id'],
-                        'name' => $ruleset['name'],
-                        'description' => $ruleset['description'] ?? ''
+
+                if (empty($ruleset['id'])) {
+                    $errors[] = [
+                        'name' => $rulesetName ?: 'Redirect Ruleset',
+                        'error' => 'Ruleset is missing its ID'
                     ];
-                } else {
+                    continue;
+                }
+
+                $details = $this->getRuleset($zoneId, $ruleset['id'], false);
+                if (empty($details['success']) || !isset($details['result']['rules']) || !is_array($details['result']['rules'])) {
                     $errors[] = [
                         'id' => $ruleset['id'],
-                        'name' => $ruleset['name'],
-                        'error' => $deleteResult['error']
+                        'name' => $rulesetName ?: 'Redirect Ruleset',
+                        'error' => $details['error'] ?? 'Failed to read redirect rules'
+                    ];
+                    continue;
+                }
+
+                $rulesToKeep = [];
+                $duplicates = [];
+                foreach ($details['result']['rules'] as $rule) {
+                    $fingerprint = $this->getRedirectRuleFingerprint($rule);
+                    if ($fingerprint === null || !isset($seenRuleFingerprints[$fingerprint])) {
+                        if ($fingerprint !== null) {
+                            $seenRuleFingerprints[$fingerprint] = true;
+                        }
+                        $rulesToKeep[] = $rule;
+                        continue;
+                    }
+
+                    $duplicates[] = [
+                        'id' => $rule['id'] ?? null,
+                        'description' => $rule['description'] ?? '',
+                        'ruleset_id' => $ruleset['id'],
+                        'ruleset_name' => $rulesetName
                     ];
                 }
-                
-                // Small delay between deletions
-                usleep(200000); // 0.2 seconds
+
+                if (!$duplicates) {
+                    continue;
+                }
+
+                $failureReason = null;
+                if (!$rulesToKeep) {
+                    $deleteResult = $this->deleteRuleset($zoneId, $ruleset['id']);
+                    $updated = !empty($deleteResult['success']);
+                    $failureReason = $deleteResult['error'] ?? null;
+                    if ($updated) {
+                        $deletedRulesets[] = [
+                            'id' => $ruleset['id'],
+                            'name' => $rulesetName,
+                            'description' => $ruleset['description'] ?? ''
+                        ];
+                    }
+                } else {
+                    $updateResult = $this->updateRulesetRules($zoneId, $details['result'], $rulesToKeep);
+                    $updated = !empty($updateResult['success']);
+                    $failureReason = $updateResult['error'] ?? null;
+                }
+
+                if (!$updated) {
+                    $errors[] = [
+                        'id' => $ruleset['id'],
+                        'name' => $rulesetName ?: 'Redirect Ruleset',
+                        'error' => $failureReason ?? 'Failed to remove duplicate redirect rules'
+                    ];
+                    continue;
+                }
+
+                $deletedRules = array_merge($deletedRules, $duplicates);
+                usleep(200000);
             }
             
             return [
                 'success' => empty($errors),
                 'zone_id' => $zoneId,
-                'deleted_count' => count($deletedRulesets),
+                'deleted_count' => count($deletedRules),
+                'deleted_rule_count' => count($deletedRules),
+                'deleted_rules' => $deletedRules,
+                'deleted_ruleset_count' => count($deletedRulesets),
                 'deleted_rulesets' => $deletedRulesets,
-                'skipped_rulesets' => $skippedRulesets,
+                'skipped_rulesets' => [],
                 'errors' => $errors
             ];
             
@@ -3603,7 +3925,103 @@ class CloudflareAPI {
     }
 
     /**
-     * Delete redirect rulesets and legacy Page Rules for a zone.
+     * Update a ruleset without its read-only response fields.
+     */
+    private function updateRulesetRules($zoneId, $ruleset, $rules) {
+        $updateData = [
+            'rules' => array_map(function($rule) {
+                unset($rule['id'], $rule['version'], $rule['last_updated']);
+                return $rule;
+            }, $rules)
+        ];
+
+        foreach (['name', 'description', 'kind', 'phase'] as $field) {
+            if (array_key_exists($field, $ruleset)) {
+                $updateData[$field] = $ruleset[$field];
+            }
+        }
+
+        $response = $this->makeRequest(
+            "zones/{$zoneId}/rulesets/{$ruleset['id']}",
+            'PUT',
+            $updateData,
+            false
+        );
+
+        if ($response && !empty($response['success'])) {
+            $this->clearCache('rulesets');
+            $this->clearCache('ruleset_details');
+            return ['success' => true];
+        }
+
+        return [
+            'success' => false,
+            'error' => $response['errors'][0]['message'] ?? 'Failed to update ruleset'
+        ];
+    }
+
+    /**
+     * Return a stable identity for a redirect rule, ignoring API-generated fields.
+     */
+    private function getRedirectRuleFingerprint($rule) {
+        if (!is_array($rule) || empty($rule['expression']) || empty($rule['action'])) {
+            return null;
+        }
+
+        $identity = [];
+        foreach (['expression', 'action', 'action_parameters', 'enabled'] as $field) {
+            if (array_key_exists($field, $rule)) {
+                $identity[$field] = $this->sortFingerprintValue($rule[$field]);
+            }
+        }
+
+        return serialize($identity);
+    }
+
+    private function getPageRuleFingerprint($pageRule) {
+        if (empty($pageRule['targets']) || empty($pageRule['actions'])) {
+            return null;
+        }
+
+        $isRedirectRule = false;
+        foreach ($pageRule['actions'] as $action) {
+            if (($action['id'] ?? '') === 'forwarding_url') {
+                $isRedirectRule = true;
+                break;
+            }
+        }
+        if (!$isRedirectRule) {
+            return null;
+        }
+
+        $identity = [];
+        foreach (['targets', 'actions', 'status'] as $field) {
+            if (array_key_exists($field, $pageRule)) {
+                $identity[$field] = $this->sortFingerprintValue($pageRule[$field]);
+            }
+        }
+
+        return serialize($identity);
+    }
+
+    private function sortFingerprintValue($value) {
+        if (!is_array($value)) {
+            return $value;
+        }
+
+        foreach ($value as $key => $item) {
+            $value[$key] = $this->sortFingerprintValue($item);
+        }
+
+        if ($value && array_keys($value) !== range(0, count($value) - 1)) {
+            ksort($value);
+        }
+
+        return $value;
+    }
+
+    /**
+     * Remove duplicate redirect rulesets and legacy Page Rules for a zone.
      */
     public function findAndDeleteOldRedirectRules($zoneId) {
         $rulesetResult = $this->findAndDeleteRedirectRulesets($zoneId);
@@ -3616,6 +4034,7 @@ class CloudflareAPI {
                 'error' => $rulesetResult['error'] ?? 'Failed to get or delete redirect rulesets'
             ];
         }
+
         $page = 1;
         $perPage = 100;
         $totalPages = null;
@@ -3640,7 +4059,16 @@ class CloudflareAPI {
             $page++;
         } while ($hasNextPage);
 
+        $seenPageRuleFingerprints = [];
         foreach ($pageRulesToDelete as $pageRule) {
+            $fingerprint = $this->getPageRuleFingerprint($pageRule);
+            if ($fingerprint === null || !isset($seenPageRuleFingerprints[$fingerprint])) {
+                if ($fingerprint !== null) {
+                    $seenPageRuleFingerprints[$fingerprint] = true;
+                }
+                continue;
+            }
+
             if (empty($pageRule['id'])) {
                 $errors[] = [
                     'name' => $pageRule['targets'][0]['constraint']['value'] ?? 'Page Rule',
@@ -3670,16 +4098,114 @@ class CloudflareAPI {
         $deletedRulesets = $rulesetResult['deleted_rulesets'] ?? [];
         $deletedRulesetCount = count($deletedRulesets);
         $deletedPageRuleCount = count($deletedPageRules);
+        $deletedRuleCount = $rulesetResult['deleted_rule_count'] ?? 0;
 
         return [
             'success' => empty($errors) && !empty($rulesetResult['success']),
             'zone_id' => $zoneId,
-            'deleted_count' => $deletedRulesetCount + $deletedPageRuleCount,
+            'deleted_count' => $deletedRuleCount + $deletedPageRuleCount,
+            'deleted_rule_count' => $deletedRuleCount,
             'deleted_ruleset_count' => $deletedRulesetCount,
             'deleted_page_rule_count' => $deletedPageRuleCount,
+            'deleted_rules' => $rulesetResult['deleted_rules'] ?? [],
             'deleted_rulesets' => $deletedRulesets,
             'deleted_page_rules' => $deletedPageRules,
             'skipped_rulesets' => $rulesetResult['skipped_rulesets'] ?? [],
+            'errors' => $errors
+        ];
+    }
+
+    /**
+     * Find Page Rules for a URL pattern and optionally remove exact duplicates.
+     */
+    public function deletePageRulesByTarget($zoneId, $targetPattern, $deleteDuplicates = true) {
+        $deletedPageRules = [];
+        $pageRulesToInspect = [];
+        $errors = [];
+        $page = 1;
+        $perPage = 100;
+        $totalPages = null;
+
+        do {
+            $pageRules = $this->getPageRules($zoneId, false, $page, $perPage);
+            if (!$pageRules || empty($pageRules['success'])) {
+                $errors[] = [
+                    'name' => 'Page Rules',
+                    'error' => $pageRules['error'] ?? 'Failed to get Page Rules'
+                ];
+                break;
+            }
+
+            $pageRulesList = $pageRules['result'] ?? [];
+            foreach ($pageRulesList as $pageRule) {
+                $matchesTarget = false;
+                foreach ($pageRule['targets'] ?? [] as $target) {
+                    if (($target['target'] ?? '') === 'url'
+                        && ($target['constraint']['operator'] ?? '') === 'matches'
+                        && ($target['constraint']['value'] ?? '') === $targetPattern) {
+                        $matchesTarget = true;
+                        break;
+                    }
+                }
+
+                if (!$matchesTarget) {
+                    continue;
+                }
+
+                $pageRulesToInspect[] = $pageRule;
+            }
+
+            $totalPages = $pageRules['result_info']['total_pages'] ?? $totalPages;
+            $hasNextPage = $totalPages !== null
+                ? $page < (int)$totalPages
+                : count($pageRulesList) >= $perPage;
+            $page++;
+        } while ($hasNextPage);
+
+        $remainingPageRules = [];
+        $seenFingerprints = [];
+        foreach ($pageRulesToInspect as $pageRule) {
+            $fingerprint = $this->getPageRuleFingerprint($pageRule);
+            if (!$deleteDuplicates || $fingerprint === null || !isset($seenFingerprints[$fingerprint])) {
+                if ($fingerprint !== null) {
+                    $seenFingerprints[$fingerprint] = true;
+                }
+                $remainingPageRules[] = $pageRule;
+                continue;
+            }
+
+            if (empty($pageRule['id'])) {
+                $errors[] = [
+                    'name' => $targetPattern,
+                    'error' => 'Duplicate Page Rule is missing its ID'
+                ];
+                $remainingPageRules[] = $pageRule;
+                continue;
+            }
+
+            $deleteResult = $this->deletePageRule($zoneId, $pageRule['id']);
+            if (!empty($deleteResult['success'])) {
+                $deletedPageRules[] = [
+                    'id' => $pageRule['id'],
+                    'targets' => $pageRule['targets'] ?? [],
+                    'actions' => $pageRule['actions'] ?? []
+                ];
+            } else {
+                $errors[] = [
+                    'name' => $targetPattern,
+                    'id' => $pageRule['id'],
+                    'error' => $deleteResult['error'] ?? 'Failed to delete duplicate Page Rule'
+                ];
+                $remainingPageRules[] = $pageRule;
+            }
+            usleep(200000);
+        }
+
+        return [
+            'success' => empty($errors),
+            'deleted_page_rule_count' => count($deletedPageRules),
+            'deleted_page_rules' => $deletedPageRules,
+            'remaining_page_rules' => $remainingPageRules,
             'errors' => $errors
         ];
     }
@@ -3704,7 +4230,7 @@ class CloudflareAPI {
     /**
      * Bulk redirect manager - complete workflow
      */
-    public function bulkRedirectManager($domains, $targetUrl, $statusCode = 301, $preservePath = true, $preserveQuery = true, $deleteOld = true, $allIncomingRequests = false) {
+    public function bulkRedirectManager($domains, $targetUrl, $statusCode = 301, $preservePath = true, $preserveQuery = true, $deleteOld = true, $allIncomingRequests = false, $redirectMethod = 'rulesets') {
         $results = [
             'processed_domains' => [],
             'total_domains' => 0,
@@ -3728,6 +4254,16 @@ class CloudflareAPI {
             if (empty($domains)) {
                 throw new Exception('No domains provided');
             }
+
+            if (!in_array($redirectMethod, ['rulesets', 'page_rule'], true)) {
+                throw new Exception('Invalid redirect method');
+            }
+            if ($redirectMethod === 'page_rule' && !in_array((int)$statusCode, [301, 302], true)) {
+                throw new Exception('Page Rules support only 301 or 302 redirects');
+            }
+
+            // Creation always cleans exact duplicates, but never removes unique rules.
+            $deleteOld = true;
             
             $results['total_domains'] = count($domains);
             
@@ -3740,6 +4276,7 @@ class CloudflareAPI {
                     'old_page_rules_deleted' => 0,
                     'new_ruleset_created' => false,
                     'new_ruleset_id' => null,
+                    'new_page_rule_created' => false,
                     'success' => false,
                     'error' => null,
                     'steps' => []
@@ -3760,31 +4297,126 @@ class CloudflareAPI {
                     $domainResult['zone_id'] = $zoneId;
                     $domainResult['steps'][] = "Zone ID found: {$zoneId}";
                     
-                    // Step 2: Delete old redirect rulesets if requested
-                    if ($deleteOld) {
-                        $domainResult['steps'][] = 'Looking for old redirect rulesets and Page Rules...';
+                    // Step 2: Remove exact duplicates or inspect existing Page Rules.
+                    $matchingPageRules = [];
+                    $deleteResult = null;
+                    if ($redirectMethod === 'page_rule') {
+                        $pageRulePattern = $domain . '/*';
+                        $domainResult['steps'][] = $deleteOld
+                            ? 'Removing duplicate Page Rules for this hostname...'
+                            : 'Checking existing Page Rules for this hostname...';
+                        $deleteResult = $this->deletePageRulesByTarget($zoneId, $pageRulePattern, true);
+                        $matchingPageRules = $deleteResult['remaining_page_rules'] ?? [];
+                    } elseif ($deleteOld) {
+                        $domainResult['steps'][] = 'Removing exact duplicate redirect rules...';
                         $deleteResult = $this->findAndDeleteOldRedirectRules($zoneId);
                         $domainResult['old_rulesets_deleted'] = $deleteResult['deleted_ruleset_count'] ?? 0;
+                    }
+
+                    if ($deleteResult !== null) {
                         $domainResult['old_page_rules_deleted'] = $deleteResult['deleted_page_rule_count'] ?? 0;
                         $results['total_old_rulesets_deleted'] += $domainResult['old_rulesets_deleted'];
                         $results['total_old_page_rules_deleted'] += $domainResult['old_page_rules_deleted'];
-                        
+
+                        if ($redirectMethod === 'page_rule' && !$deleteResult['success']) {
+                            throw new Exception('Failed to inspect or remove duplicate Page Rules: ' . ($deleteResult['errors'][0]['error'] ?? 'Unknown error'));
+                        }
+
                         if ($deleteResult['success']) {
                             $deletedCount = $domainResult['old_rulesets_deleted'] + $domainResult['old_page_rules_deleted'];
                             
                             if ($deletedCount > 0) {
-                                $domainResult['steps'][] = "Deleted {$domainResult['old_rulesets_deleted']} redirect ruleset(s) and {$domainResult['old_page_rules_deleted']} Page Rule(s)";
+                                $domainResult['steps'][] = $redirectMethod === 'page_rule'
+                                    ? "Deleted {$domainResult['old_page_rules_deleted']} duplicate Page Rule(s)"
+                                    : "Removed {$deleteResult['deleted_rule_count']} duplicate Ruleset rule(s) and {$domainResult['old_page_rules_deleted']} duplicate Page Rule(s)";
                                 // Wait for Cloudflare to process deletions to avoid quota limit
                                 sleep(1);
                             } else {
-                                $domainResult['steps'][] = 'No old redirect rulesets or Page Rules found';
+                                $domainResult['steps'][] = $redirectMethod === 'page_rule'
+                                    ? 'No duplicate Page Rules found'
+                                    : 'No duplicate redirect rules found';
                             }
                         } else {
                             $domainResult['steps'][] = 'Warning: Could not delete all old rules: ' . ($deleteResult['error'] ?? 'Some deletions failed');
                         }
                     }
                     
-                    // Step 3: Create new redirect ruleset
+                    // Step 3: Create the selected redirect type
+                    if ($redirectMethod === 'page_rule') {
+                        $domainResult['steps'][] = 'Creating new Page Rule...';
+                        $targetPattern = $domain . '/*';
+                        $redirectTarget = $targetUrl;
+
+                        if ($preservePath) {
+                            $suffixPosition = strcspn($targetUrl, '?#');
+                            $targetBase = substr($targetUrl, 0, $suffixPosition);
+                            $targetSuffix = substr($targetUrl, $suffixPosition);
+                            $redirectTarget = rtrim($targetBase, '/') . '/$1' . $targetSuffix;
+                        }
+
+                        $pageRuleData = [
+                            'targets' => [[
+                                'target' => 'url',
+                                'constraint' => [
+                                    'operator' => 'matches',
+                                    'value' => $targetPattern
+                                ]
+                            ]],
+                            'actions' => [[
+                                'id' => 'forwarding_url',
+                                'value' => [
+                                    'url' => $redirectTarget,
+                                    'status_code' => (int)$statusCode,
+                                    'preserve_query_string' => (bool)$preserveQuery
+                                ]
+                            ]],
+                            'enabled' => true
+                        ];
+                        $expectedFingerprint = $this->getPageRuleFingerprint([
+                            'targets' => $pageRuleData['targets'],
+                            'actions' => $pageRuleData['actions'],
+                            'status' => 'active'
+                        ]);
+                        if (count($matchingPageRules) > 1) {
+                            throw new Exception("Multiple Page Rules exist for {$targetPattern} with different configurations; they were preserved.");
+                        }
+
+                        $existingPageRule = $matchingPageRules[0] ?? null;
+                        if ($existingPageRule && $this->getPageRuleFingerprint($existingPageRule) === $expectedFingerprint) {
+                            $domainResult['new_page_rule_id'] = $existingPageRule['id'] ?? null;
+                            $domainResult['new_page_rule_reused'] = true;
+                            $domainResult['steps'][] = 'Matching Page Rule already exists; no duplicate was created';
+                            $domainResult['success'] = true;
+                            $results['successful_domains']++;
+                        } elseif ($existingPageRule) {
+                            $actions = $existingPageRule['actions'] ?? [];
+                            if (count($actions) !== 1 || ($actions[0]['id'] ?? '') !== 'forwarding_url') {
+                                throw new Exception("The existing Page Rule for {$targetPattern} has non-redirect actions and was preserved.");
+                            }
+
+                            $updateResult = $this->updatePageRule($zoneId, $existingPageRule['id'], $pageRuleData);
+                            if (empty($updateResult['success'])) {
+                                throw new Exception('Failed to update existing Page Rule: ' . ($updateResult['error'] ?? 'Unknown error'));
+                            }
+
+                            $domainResult['new_page_rule_id'] = $existingPageRule['id'];
+                            $domainResult['new_page_rule_updated'] = true;
+                            $domainResult['steps'][] = 'Existing Page Rule updated: ' . $existingPageRule['id'];
+                            $domainResult['success'] = true;
+                            $results['successful_domains']++;
+                        } else {
+                            $createResult = $this->createPageRule($zoneId, $pageRuleData);
+                            if (empty($createResult['success'])) {
+                                throw new Exception('Failed to create Page Rule: ' . ($createResult['error'] ?? 'Unknown error'));
+                            }
+
+                            $domainResult['new_page_rule_created'] = true;
+                            $domainResult['new_page_rule_id'] = $createResult['result']['id'] ?? null;
+                            $domainResult['steps'][] = 'New Page Rule created' . ($domainResult['new_page_rule_id'] ? ': ' . $domainResult['new_page_rule_id'] : '');
+                            $domainResult['success'] = true;
+                            $results['successful_domains']++;
+                        }
+                    } else {
                     $domainResult['steps'][] = 'Creating new redirect ruleset...';
                     
                     if ($allIncomingRequests) {
@@ -3842,14 +4474,25 @@ class CloudflareAPI {
                     );
                     
                     if ($createResult['success']) {
-                        $domainResult['new_ruleset_created'] = true;
-                        $domainResult['new_ruleset_id'] = $createResult['ruleset']['id'];
-                        $domainResult['steps'][] = "New ruleset created: {$createResult['ruleset']['id']}";
+                        $rulesetAction = $createResult['action'] ?? 'ruleset_created';
+                        $rulesetId = $createResult['ruleset']['id'] ?? null;
+                        $domainResult['new_ruleset_created'] = $rulesetAction === 'ruleset_created';
+                        $domainResult['new_rule_added'] = $rulesetAction === 'rules_added';
+                        $domainResult['new_ruleset_reused'] = $rulesetAction === 'reused';
+                        $domainResult['new_ruleset_id'] = $rulesetId;
+                        $domainResult['steps'][] = $rulesetAction === 'ruleset_created'
+                            ? "New ruleset created: {$rulesetId}"
+                            : ($rulesetAction === 'rules_added'
+                                ? "Redirect rule added to existing ruleset: {$rulesetId}"
+                                : "Matching redirect rule already exists in ruleset: {$rulesetId}");
                         $domainResult['success'] = true;
                         $results['successful_domains']++;
-                        $results['total_new_rulesets_created']++;
+                        if ($rulesetAction === 'ruleset_created') {
+                            $results['total_new_rulesets_created']++;
+                        }
                     } else {
                         throw new Exception('Failed to create ruleset: ' . ($createResult['error'] ?? 'Unknown error'));
+                    }
                     }
                     
                 } catch (Exception $e) {
@@ -3871,8 +4514,11 @@ class CloudflareAPI {
             }
             
             $results['processing_time'] = round(microtime(true) - $startTime, 2);
+            $results['success'] = $results['failed_domains'] === 0
+                && $results['successful_domains'] === $results['total_domains'];
             
         } catch (Exception $e) {
+            $results['success'] = false;
             $results['error'] = $e->getMessage();
             $results['processing_time'] = round(microtime(true) - $startTime, 2);
         }
@@ -3915,22 +4561,30 @@ class CloudflareAPI {
             // Clean domain - remove protocol, www, paths
             $cleanDomain = $this->normalizeDomainToAscii($domain);
             $cleanDomain = preg_replace('#^www\.#i', '', $cleanDomain);
-            
-            $searchNames = [$cleanDomain];
-            if (function_exists('idn_to_utf8')) {
-                $unicodeName = idn_to_utf8($cleanDomain, IDNA_DEFAULT, INTL_IDNA_VARIANT_UTS46);
-                if (is_string($unicodeName) && $unicodeName !== '' && $unicodeName !== $cleanDomain) {
-                    $searchNames[] = $unicodeName;
-                }
+
+            $labels = explode('.', $cleanDomain);
+            $zoneCandidates = [];
+            for ($offset = 0; $offset <= count($labels) - 2; $offset++) {
+                $zoneCandidates[] = implode('.', array_slice($labels, $offset));
             }
 
-            foreach ($searchNames as $searchName) {
-                // Bypass cached searches so newly added zones are found immediately.
-                $zones = $this->searchZones($searchName, 1, 50, null, null, false);
-                if ($zones && !empty($zones['success']) && !empty($zones['result'])) {
-                    foreach ($zones['result'] as $zone) {
-                        if ($this->normalizeDomainToAscii($zone['name'] ?? '') === $cleanDomain) {
-                            return $zone['id'];
+            foreach ($zoneCandidates as $zoneCandidate) {
+                $searchNames = [$zoneCandidate];
+                if (function_exists('idn_to_utf8')) {
+                    $unicodeName = idn_to_utf8($zoneCandidate, IDNA_DEFAULT, INTL_IDNA_VARIANT_UTS46);
+                    if (is_string($unicodeName) && $unicodeName !== '' && $unicodeName !== $zoneCandidate) {
+                        $searchNames[] = $unicodeName;
+                    }
+                }
+
+                foreach ($searchNames as $searchName) {
+                    // Bypass cached searches so newly added zones are found immediately.
+                    $zones = $this->searchZones($searchName, 1, 50, null, null, false);
+                    if ($zones && !empty($zones['success']) && !empty($zones['result'])) {
+                        foreach ($zones['result'] as $zone) {
+                            if ($this->normalizeDomainToAscii($zone['name'] ?? '') === $zoneCandidate) {
+                                return $zone['id'];
+                            }
                         }
                     }
                 }

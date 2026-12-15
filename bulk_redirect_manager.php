@@ -71,6 +71,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                 $preserveQuery = !empty($_POST['preserve_query']);
                 $deleteOld = !empty($_POST['delete_old']);
                 $allIncomingRequests = !empty($_POST['all_incoming_requests']);
+                $redirectMethod = trim($_POST['redirect_method'] ?? 'rulesets');
                 
                 if (empty($domains)) {
                     throw new Exception('Domains are required');
@@ -87,7 +88,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                     $preservePath,
                     $preserveQuery,
                     $deleteOld,
-                    $allIncomingRequests
+                    $allIncomingRequests,
+                    $redirectMethod
                 );
                 
                 echo json_encode($result);
@@ -117,8 +119,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                             'zone_id' => $zoneId,
                             'success' => $deleteResult['success'],
                             'deleted_count' => $deleteResult['deleted_count'] ?? 0,
+                            'deleted_rule_count' => $deleteResult['deleted_rule_count'] ?? 0,
                             'deleted_ruleset_count' => $deleteResult['deleted_ruleset_count'] ?? 0,
                             'deleted_page_rule_count' => $deleteResult['deleted_page_rule_count'] ?? 0,
+                            'deleted_rules' => $deleteResult['deleted_rules'] ?? [],
                             'deleted_rulesets' => $deleteResult['deleted_rulesets'] ?? [],
                             'deleted_page_rules' => $deleteResult['deleted_page_rules'] ?? [],
                             'skipped_rulesets' => $deleteResult['skipped_rulesets'] ?? [],
@@ -138,6 +142,49 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                 echo json_encode(['success' => true, 'results' => $results]);
                 break;
 
+            case 'delete_redirect_rules':
+                $domains = array_filter(array_map('trim', preg_split('/[\r\n,;]+/', $_POST['domains'] ?? '', -1, PREG_SPLIT_NO_EMPTY)));
+                if (empty($domains)) {
+                    throw new Exception('Domains are required');
+                }
+
+                $results = [];
+                foreach ($domains as $domain) {
+                    $zoneId = $api->getZoneIdByDomain($domain);
+                    if (!$zoneId) {
+                        $results[] = [
+                            'domain' => $domain,
+                            'zone_id' => null,
+                            'success' => false,
+                            'deleted_count' => 0,
+                            'deleted_rulesets' => [],
+                            'error' => 'Zone not found'
+                        ];
+                        continue;
+                    }
+
+                    $deleteResult = $api->deleteAllRedirectRulesets($zoneId);
+                    $errorText = $deleteResult['error'] ?? null;
+                    if (!$errorText && !empty($deleteResult['errors']) && is_array($deleteResult['errors'])) {
+                        $errorText = implode(' | ', array_map(function($item) {
+                            return ($item['name'] ?? 'Redirect Rules') . ': ' . ($item['error'] ?? 'Unknown error');
+                        }, $deleteResult['errors']));
+                    }
+
+                    $results[] = [
+                        'domain' => $domain,
+                        'zone_id' => $zoneId,
+                        'success' => !empty($deleteResult['success']),
+                        'deleted_count' => $deleteResult['deleted_count'] ?? 0,
+                        'deleted_rulesets' => $deleteResult['deleted_rulesets'] ?? [],
+                        'errors' => $deleteResult['errors'] ?? [],
+                        'error' => $errorText
+                    ];
+                }
+
+                echo json_encode(['success' => true, 'results' => $results]);
+                break;
+
             case 'process_single_domain':
                 $domain = trim($_POST['domain'] ?? '');
                 $mode = trim($_POST['mode'] ?? 'check');
@@ -147,6 +194,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                 $preserveQuery = !empty($_POST['preserve_query']);
                 $deleteOld = !empty($_POST['delete_old']);
                 $allIncomingRequests = !empty($_POST['all_incoming_requests']);
+                $redirectMethod = trim($_POST['redirect_method'] ?? 'rulesets');
 
                 if ($domain === '') {
                     throw new Exception('Domain is required');
@@ -199,6 +247,35 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                     break;
                 }
 
+                if ($mode === 'canonical') {
+                    if ($targetUrl === '') {
+                        throw new Exception('Canonical URL is required');
+                    }
+
+                    $canonicalResult = $api->setCanonicalLinkHeader($zoneId, $domain, $targetUrl);
+                    $processedDomain = [
+                        'domain' => $domain,
+                        'zone_id' => $zoneId,
+                        'success' => !empty($canonicalResult['success']),
+                        'new_ruleset_id' => $canonicalResult['ruleset_id'] ?? null,
+                        'new_ruleset_created' => ($canonicalResult['action'] ?? '') === 'ruleset_created',
+                        'new_ruleset_updated' => ($canonicalResult['action'] ?? '') === 'updated',
+                        'new_ruleset_reused' => ($canonicalResult['action'] ?? '') === 'reused',
+                        'new_rule_added' => ($canonicalResult['action'] ?? '') === 'rule_added',
+                        'message' => $canonicalResult['header_value'] ?? '',
+                        'error' => $canonicalResult['error'] ?? null
+                    ];
+
+                    echo json_encode([
+                        'success' => $processedDomain['success'],
+                        'domain' => $domain,
+                        'zone_id' => $zoneId,
+                        'result' => ['processed_domains' => [$processedDomain]],
+                        'error' => $canonicalResult['error'] ?? null
+                    ]);
+                    break;
+                }
+
                 if ($mode === 'create') {
                     if ($targetUrl === '') {
                         throw new Exception('Target URL is required');
@@ -211,12 +288,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                         $preservePath,
                         $preserveQuery,
                         $deleteOld,
-                        $allIncomingRequests
+                        $allIncomingRequests,
+                        $redirectMethod
                     );
 
                     $createdDomain = $result['processed_domains'][0] ?? null;
                     $cachePurge = null;
-                    if (!empty($createdDomain['success']) && !empty($createdDomain['new_ruleset_created'])) {
+                    if ($redirectMethod === 'rulesets'
+                        && !empty($createdDomain['success'])
+                        && (!empty($createdDomain['new_ruleset_created']) || !empty($createdDomain['new_rule_added']))) {
                         try {
                             $purgeResult = $api->purgeCache($zoneId);
                             $cachePurge = [
@@ -261,8 +341,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                         'domain' => $domain,
                         'zone_id' => $zoneId,
                         'deleted_count' => $deleteResult['deleted_count'] ?? 0,
+                        'deleted_rule_count' => $deleteResult['deleted_rule_count'] ?? 0,
                         'deleted_ruleset_count' => $deleteResult['deleted_ruleset_count'] ?? 0,
                         'deleted_page_rule_count' => $deleteResult['deleted_page_rule_count'] ?? 0,
+                        'deleted_rules' => $deleteResult['deleted_rules'] ?? [],
                         'deleted_rulesets' => $deleteResult['deleted_rulesets'] ?? [],
                         'deleted_page_rules' => $deleteResult['deleted_page_rules'] ?? [],
                         'skipped_rulesets' => $deleteResult['skipped_rulesets'] ?? [],
@@ -938,6 +1020,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                                         id="targetUrlInput"
                                         placeholder="https://example.com"
                                     >
+                                    <div class="form-text small">Khai báo Canonical sẽ đặt URL này trong HTTP header Link cho mọi request của từng domain nguồn; không redirect.</div>
                                 </div>
                                 <div class="col-md-4">
                                     <label for="statusCodeSelect" class="form-label small text-muted">Mã redirect</label>
@@ -950,6 +1033,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                                 </div>
                             </div>
 
+                            <div class="mt-2">
+                                <label for="redirectMethodSelect" class="form-label small text-muted">Cách tạo redirect</label>
+                                <select class="form-control" id="redirectMethodSelect">
+                                    <option value="page_rule">Page Rule</option>
+                                    <option value="rulesets" selected>Rulesets (mặc định)</option>
+                                </select>
+                                <div class="form-text small">Rulesets không dùng quota Page Rules và hỗ trợ khớp đúng hostname/subdomain. Page Rule vẫn cần DNS proxy qua Cloudflare và còn quota.</div>
+                            </div>
+
                             <div class="redirect-options mt-3">
                                 <div class="form-check">
                                     <input class="form-check-input" type="checkbox" id="preservePathCheck" checked>
@@ -960,13 +1052,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                                     <label class="form-check-label" for="preserveQueryCheck">Giữ nguyên Query parameters</label>
                                 </div>
                                 <div class="form-check">
-                                    <input class="form-check-input" type="checkbox" id="deleteOldCheck" checked>
-                                    <label class="form-check-label" for="deleteOldCheck">Xóa rules cũ và Page Rules trước khi tạo</label>
+                                    <input class="form-check-input" type="checkbox" id="deleteOldCheck" checked disabled>
+                                    <label class="form-check-label" for="deleteOldCheck">Tự động xóa rule trùng khi tạo</label>
+                                    <div class="form-text small">Chỉ xóa rule trùng. Page Rule cùng hostname được cập nhật tại chỗ; rule phức tạp hoặc xung đột được giữ và báo lỗi.</div>
                                 </div>
                                 <div class="form-check">
                                     <input class="form-check-input" type="checkbox" id="allIncomingRequestsCheck" checked>
-                                    <label class="form-check-label" for="allIncomingRequestsCheck">All incoming requests</label>
-                                    <div class="form-text small">Bật: redirect tất cả request. Tắt: chỉ redirect domain khớp.</div>
+                                    <label class="form-check-label" for="allIncomingRequestsCheck">Mọi request của hostname nguồn</label>
+                                    <div class="form-text small">Rulesets chỉ khớp hostname đã nhập (bao gồm subdomain), không ảnh hưởng hostname khác trong zone. Page Rule cũng khớp mọi request của hostname.</div>
                                 </div>
                             </div>
                         </div>
@@ -976,6 +1069,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                 <div class="action-bar">
                     <button type="button" class="action-btn btn-create" id="createRedirectsBtn">
                         Tạo 301 Redirect
+                    </button>
+                    <button type="button" class="action-btn btn-create" id="declareCanonicalBtn">
+                        Khai báo Canonical
                     </button>
                     <button type="button" class="action-btn btn-check" id="checkDomainsBtn">
                         Kiểm tra Zones
@@ -987,7 +1083,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                         Check Rule 301
                     </button>
                     <button type="button" class="action-btn btn-delete" id="deleteRulesetsBtn">
-                        Xóa Rules cũ
+                        Xóa Rules trùng lặp
+                    </button>
+                    <button type="button" class="action-btn btn-delete" id="deleteRedirectRulesBtn">
+                        Xóa Redirect Rules
                     </button>
                     <button type="button" class="action-btn btn-export" id="exportResultsBtn">
                         Xuất kết quả
@@ -1054,9 +1153,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                         <tr>
                             <th>Domain</th>
                             <th>Zone ID</th>
-                            <th>Redirect Rulesets xóa</th>
-                            <th>Page Rules xóa</th>
-                            <th>Rule mới</th>
+                            <th id="oldRulesetsResultsHeader">Redirect Rulesets xóa</th>
+                            <th id="oldPageRulesResultsHeader">Page Rules xóa</th>
+                            <th id="newRuleResultsHeader">Rule mới</th>
                             <th>Trạng thái</th>
                             <th>Chi tiết</th>
                             <th>AJAX</th>
@@ -1117,8 +1216,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                 document.getElementById('createRedirectsBtn').addEventListener('click', () => {
                     this.createBulkRedirects();
                 });
+                document.getElementById('declareCanonicalBtn').addEventListener('click', () => {
+                    this.createBulkRedirects(true);
+                });
                 document.getElementById('deleteRulesetsBtn').addEventListener('click', () => {
                     this.deleteRulesets();
+                });
+                document.getElementById('deleteRedirectRulesBtn').addEventListener('click', () => {
+                    this.deleteRedirectRules();
                 });
                 document.getElementById('exportResultsBtn').addEventListener('click', () => {
                     this.exportResults();
@@ -1575,11 +1680,38 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                 }
             }
             
-            async createBulkRedirects() {
+            async createBulkRedirects(canonicalMode = false) {
                 const domains = this.getDomains();
-                const targetUrl = document.getElementById('targetUrlInput').value.trim();
-                const batches = this.redirectBatches || [{ domains, target: targetUrl }];
-                const allIncomingRequests = document.getElementById('allIncomingRequestsCheck').checked;
+                let targetUrl = document.getElementById('targetUrlInput').value.trim();
+                if (canonicalMode && targetUrl) {
+                    const absoluteTargetUrl = /^[a-z][a-z\d+.-]*:\/\//i.test(targetUrl)
+                        ? targetUrl
+                        : `https://${targetUrl}`;
+                    try {
+                        const parsedTarget = new URL(absoluteTargetUrl);
+                        if (!['http:', 'https:'].includes(parsedTarget.protocol)
+                            || !parsedTarget.hostname
+                            || parsedTarget.username
+                            || parsedTarget.password
+                            || parsedTarget.hash) {
+                            throw new Error('Unsupported target URL');
+                        }
+                        targetUrl = parsedTarget.href;
+                        document.getElementById('targetUrlInput').value = targetUrl;
+                    } catch (error) {
+                        Swal.fire({
+                            icon: 'warning',
+                            title: 'URL đích không hợp lệ',
+                            text: 'Nhập domain hoặc URL HTTP/HTTPS hợp lệ, ví dụ: 8kbetalf.com.',
+                            confirmButtonColor: '#667eea'
+                        });
+                        return;
+                    }
+                }
+                const batches = canonicalMode ? [{ domains, target: targetUrl }] : (this.redirectBatches || [{ domains, target: targetUrl }]);
+                const allIncomingRequests = canonicalMode
+                    ? false
+                    : document.getElementById('allIncomingRequestsCheck').checked;
                 
                 const totalDomains = batches.reduce((total, batch) => total + batch.domains.length, 0);
                 if (totalDomains === 0) {
@@ -1592,7 +1724,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                     return;
                 }
                 
-                if (!this.redirectBatches && !targetUrl) {
+                if ((canonicalMode || !this.redirectBatches) && !targetUrl) {
                     Swal.fire({
                         icon: 'warning',
                         title: 'Thiếu URL đích',
@@ -1604,9 +1736,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                 
                 // Confirmation dialog
                 const confirm = await Swal.fire({
-                    title: 'Xác nhận tạo Redirect',
+                    title: canonicalMode ? 'Xác nhận khai báo Canonical' : 'Xác nhận tạo Redirect',
                     html: `
                         <div class="text-start">
+                            ${canonicalMode ? `<p><strong>Chế độ:</strong> Cloudflare Transform Rules thêm response header <code>Link: &lt;${this.escapeHtml(targetUrl)}&gt;; rel="canonical"</code> cho các domain nguồn; không redirect.</p>` : ''}
                             <p><strong>Số nhóm:</strong> ${batches.length}</p>
                             <p><strong>Tổng domain:</strong> ${totalDomains}</p>
                             <div class="text-start border rounded p-2 mb-3" style="max-height: 40vh; overflow-y: auto;">
@@ -1620,11 +1753,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                                     </div>
                                 `).join('')}
                             </div>
-                            <p><strong>All incoming requests:</strong> ${allIncomingRequests ? 'Có (expression: true)' : 'Không (domain matching)'}</p>
-                            <p><strong>Mã trạng thái:</strong> ${document.getElementById('statusCodeSelect').value}</p>
-                            <p><strong>Giữ nguyên path:</strong> ${document.getElementById('preservePathCheck').checked ? 'Có' : 'Không'}</p>
-                            <p><strong>Giữ nguyên query:</strong> ${document.getElementById('preserveQueryCheck').checked ? 'Có' : 'Không'}</p>
-                            <p><strong>Xóa rules cũ:</strong> ${document.getElementById('deleteOldCheck').checked ? 'Có' : 'Không'}</p>
+                            ${canonicalMode ? '' : `
+                                <p><strong>Mọi request của hostname nguồn:</strong> ${allIncomingRequests ? 'Có (khớp đúng hostname đã nhập)' : 'Không (domain matching)'}</p>
+                                <p><strong>Mã trạng thái:</strong> ${document.getElementById('statusCodeSelect').value}</p>
+                                <p><strong>Giữ nguyên path:</strong> ${document.getElementById('preservePathCheck').checked ? 'Có' : 'Không'}</p>
+                                <p><strong>Giữ nguyên query:</strong> ${document.getElementById('preserveQueryCheck').checked ? 'Có' : 'Không'}</p>
+                                <p><strong>Xóa rules cũ:</strong> Có</p>
+                            `}
                         </div>
                     `,
                     icon: 'question',
@@ -1638,7 +1773,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                 if (!confirm.isConfirmed) return;
                 
                 this.setProcessing(true);
-                this.log(`🚀 Bắt đầu tạo ${batches.length} nhóm redirect cho ${totalDomains} domain(s)...`, 'info');
+                this.log(canonicalMode
+                    ? `🌐 Bắt đầu khai báo canonical cho ${totalDomains} domain(s) về ${this.escapeHtml(targetUrl)}...`
+                    : `🚀 Bắt đầu tạo ${batches.length} nhóm redirect cho ${totalDomains} domain(s)...`, 'info');
                 this.showProgress(true);
                 this.updateProgress(0, totalDomains);
                 
@@ -1663,14 +1800,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                         for (const domain of batch.domains) {
 
                             try {
-                                const response = await this.requestSingleDomain('create', domain, {
-                                    target_url: batch.target,
-                                    status_code: document.getElementById('statusCodeSelect').value,
-                                    preserve_path: document.getElementById('preservePathCheck').checked ? '1' : '',
-                                    preserve_query: document.getElementById('preserveQueryCheck').checked ? '1' : '',
-                                    delete_old: document.getElementById('deleteOldCheck').checked ? '1' : '',
-                                    all_incoming_requests: allIncomingRequests ? '1' : ''
-                                });
+                                const requestData = { target_url: batch.target };
+                                if (!canonicalMode) {
+                                    Object.assign(requestData, {
+                                        status_code: document.getElementById('statusCodeSelect').value,
+                                        preserve_path: document.getElementById('preservePathCheck').checked ? '1' : '',
+                                        preserve_query: document.getElementById('preserveQueryCheck').checked ? '1' : '',
+                                        delete_old: document.getElementById('deleteOldCheck').checked ? '1' : '',
+                                        all_incoming_requests: allIncomingRequests ? '1' : '',
+                                        redirect_method: document.getElementById('redirectMethodSelect').value
+                                    });
+                                }
+                                const response = await this.requestSingleDomain(
+                                    canonicalMode ? 'canonical' : 'create',
+                                    domain,
+                                    requestData
+                                );
 
                                 const payload = response.result || {};
                                 const payloadDomain = Array.isArray(payload.processed_domains) && payload.processed_domains.length
@@ -1680,12 +1825,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                                 const isSuccess = Boolean(payloadDomain?.success ?? response.success);
                                 const oldDeleted = Number(payloadDomain?.old_rulesets_deleted ?? payload.total_old_rulesets_deleted ?? 0);
                                 const oldPageRulesDeleted = Number(payloadDomain?.old_page_rules_deleted ?? payload.total_old_page_rules_deleted ?? 0);
-                                const newRuleId = payloadDomain?.new_ruleset_id || payload.new_ruleset_id || 'Không';
-                                const newCreated = Boolean(payloadDomain?.new_ruleset_created || (newRuleId && newRuleId !== 'Không'));
+                                const newRuleId = payloadDomain?.new_page_rule_id || payloadDomain?.new_ruleset_id || payload.new_page_rule_id || payload.new_ruleset_id || 'Không';
+                                const newRuleReused = Boolean(payloadDomain?.new_page_rule_reused || payloadDomain?.new_ruleset_reused);
+                                const newRuleUpdated = Boolean(payloadDomain?.new_page_rule_updated || payloadDomain?.new_ruleset_updated);
+                                const newCreated = Boolean(payloadDomain?.new_ruleset_created || payloadDomain?.new_page_rule_created || payloadDomain?.new_rule_added);
+                                const newRuleLabel = newCreated
+                                    ? newRuleId
+                                    : (newRuleUpdated ? `Đã cập nhật: ${newRuleId}` : (newRuleReused ? `Đã có: ${newRuleId}` : 'Không'));
                                 const apiErrors = Array.isArray(payload.errors)
                                     ? payload.errors.map(error => error.error || error.message || JSON.stringify(error)).join(' | ')
                                     : '';
-                                const message = payloadDomain?.error || response.error || payload.error || apiErrors || (isSuccess ? 'Thành công' : 'Cloudflare không trả về lý do lỗi.');
+                                const message = payloadDomain?.error || payloadDomain?.message || response.error || payload.error || apiErrors || (isSuccess ? 'Thành công' : 'Cloudflare không trả về lý do lỗi.');
                                 const cachePurge = response.cache_purge;
                                 const resultMessage = cachePurge
                                     ? `${batch.target} — ${message}; Purge Cache ${cachePurge.success ? 'thành công' : `thất bại: ${cachePurge.message}`}`
@@ -1696,7 +1846,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                                     zone_id: response.zone_id || payloadDomain?.zone_id || 'N/A',
                                     old_rulesets_deleted: oldDeleted,
                                     old_page_rules_deleted: oldPageRulesDeleted,
-                                    new_ruleset_created: newCreated ? newRuleId : 'Không',
+                                    new_ruleset_created: newRuleLabel,
                                     success: isSuccess,
                                     message: resultMessage
                                 });
@@ -1708,7 +1858,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                                     if (newCreated) {
                                         totalNewCreated++;
                                     }
-                                    this.log(`✅ ${this.escapeHtml(domain)} → ${this.escapeHtml(batch.target)}`, 'success');
+                                    this.log(canonicalMode
+                                        ? `✅ ${this.escapeHtml(domain)} → Đã cấu hình Link canonical: ${this.escapeHtml(batch.target)}`
+                                        : `✅ ${this.escapeHtml(domain)} → ${this.escapeHtml(batch.target)}`, 'success');
+                                    if (newRuleReused) {
+                                        this.log(canonicalMode
+                                            ? '   ℹ️ Canonical Transform Rule cùng cấu hình đã tồn tại; không tạo bản trùng'
+                                            : (document.getElementById('redirectMethodSelect').value === 'rulesets'
+                                                ? '   ℹ️ Redirect Rule cùng cấu hình đã tồn tại; không tạo bản trùng'
+                                                : '   ℹ️ Page Rule cùng cấu hình đã tồn tại; không tạo bản trùng'), 'info');
+                                    }
+                                    if (newRuleUpdated) {
+                                        this.log(canonicalMode
+                                            ? `   🔄 Đã cập nhật Canonical Transform Rule (${this.escapeHtml(newRuleId)})`
+                                            : `   🔄 Đã cập nhật Page Rule hiện có (${this.escapeHtml(newRuleId)})`, 'info');
+                                    }
                                     if (cachePurge?.success) {
                                         this.log(`   🧹 Purge Cache thành công cho ${this.escapeHtml(domain)}`, 'success');
                                     } else if (cachePurge) {
@@ -1721,7 +1885,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                                         this.log(`   🗑️ Xóa ${oldPageRulesDeleted} Page Rule(s) cũ`, 'info');
                                     }
                                     if (newCreated) {
-                                        this.log(`   🆕 Tạo ruleset mới: ${newRuleId}`, 'success');
+                                        this.log(canonicalMode
+                                            ? `   🆕 ${payloadDomain?.new_ruleset_created ? 'Đã tạo Transform Ruleset' : 'Đã thêm Canonical Link rule vào Transform Ruleset'}: ${newRuleId}`
+                                            : (payloadDomain?.new_rule_added && !payloadDomain?.new_ruleset_created
+                                                ? `   🆕 Đã thêm Redirect Rule vào ruleset: ${newRuleId}`
+                                                : `   🆕 Tạo ruleset mới: ${newRuleId}`), 'success');
                                     }
                                 } else {
                                     failedCount++;
@@ -1748,7 +1916,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                         }
                     }
 
-                    this.displayResultsTable(processedDomains);
+                    this.displayResultsTable(processedDomains, canonicalMode);
                     this.currentResults = processedDomains;
 
                     const endTime = Date.now();
@@ -1759,9 +1927,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                     this.log(`   • Tổng domain: ${totalDomains}`, 'info');
                     this.log(`   • Thành công: ${successCount}`, 'success');
                     this.log(`   • Thất bại: ${failedCount}`, failedCount > 0 ? 'error' : 'info');
-                    this.log(`   • Xóa rulesets cũ: ${totalOldDeleted}`, 'info');
-                    this.log(`   • Xóa Page Rules cũ: ${totalOldPageRulesDeleted}`, 'info');
-                    this.log(`   • Tạo rulesets mới: ${totalNewCreated}`, 'info');
+                    if (!canonicalMode) {
+                        this.log(`   • Xóa rulesets cũ: ${totalOldDeleted}`, 'info');
+                        this.log(`   • Xóa Page Rules cũ: ${totalOldPageRulesDeleted}`, 'info');
+                    }
+                    this.log(`   • ${canonicalMode ? 'Thêm Canonical rules mới' : 'Tạo Redirect Rules mới'}: ${totalNewCreated}`, 'info');
                     this.log(`   • Thời gian xử lý: ${duration}s`, 'info');
 
                     const failureDetails = failedDomains.length
@@ -1810,10 +1980,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                 
                 const confirm = await Swal.fire({
                     title: 'Xác nhận xóa',
-                    text: `Bạn có chắc muốn xóa tất cả redirect rulesets và Page Rules cho ${domains.length} domain(s)?`,
+                    text: `Chỉ xóa các rule trùng cấu hình và giữ lại một bản cho mỗi nhóm trong ${domains.length} domain(s).`,
                     icon: 'warning',
                     showCancelButton: true,
-                    confirmButtonText: 'Xóa hết',
+                    confirmButtonText: 'Xóa bản trùng',
                     cancelButtonText: 'Hủy',
                     confirmButtonColor: '#d33',
                     cancelButtonColor: '#6c757d'
@@ -1822,7 +1992,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                 if (!confirm.isConfirmed) return;
                 
                 this.setProcessing(true);
-                this.log(`🗑️ Đang xóa redirect rulesets và Page Rules cho ${domains.length} domain(s)...`, 'warning');
+                this.log(`🧹 Đang tìm rule trùng lặp trong Rulesets và Page Rules cho ${domains.length} domain(s)...`, 'warning');
                 this.showProgress(true);
                 this.updateProgress(0, domains.length);
                 
@@ -1832,7 +2002,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                     });
                     
                     if (result.success) {
-                        let totalDeleted = 0;
+                        let totalDuplicateRulesDeleted = 0;
+                        let totalEmptyRulesetsDeleted = 0;
                         let totalPageRulesDeleted = 0;
                         let successCount = 0;
                         let errorCount = 0;
@@ -1840,31 +2011,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                         result.results.forEach(r => {
                             if (r.success) {
                                 successCount++;
-                                totalDeleted += r.deleted_ruleset_count || 0;
+                                totalDuplicateRulesDeleted += r.deleted_rule_count || 0;
+                                totalEmptyRulesetsDeleted += r.deleted_ruleset_count || 0;
                                 totalPageRulesDeleted += r.deleted_page_rule_count || 0;
                                 if (r.deleted_count > 0) {
-                                    this.log(`✅ ${r.domain} → Xóa ${r.deleted_ruleset_count || 0} redirect ruleset(s) và ${r.deleted_page_rule_count || 0} Page Rule(s)`, 'success');
+                                    this.log(`✅ ${r.domain} → Xóa ${r.deleted_rule_count || 0} rule trùng trong Rulesets, ${r.deleted_page_rule_count || 0} Page Rule trùng; dọn ${r.deleted_ruleset_count || 0} Ruleset rỗng`, 'success');
+                                    (r.deleted_rules || []).forEach(rule => {
+                                        this.log(`   🗑️ Rule trùng: ${rule.description || rule.id || rule.ruleset_name}`, 'info');
+                                    });
                                     r.deleted_rulesets.forEach(rs => {
-                                        this.log(`   🗑️ Đã xóa: ${rs.name} (${rs.id})`, 'info');
+                                        this.log(`   🗑️ Đã xóa Ruleset rỗng: ${rs.name} (${rs.id})`, 'info');
                                     });
                                     (r.deleted_page_rules || []).forEach(rule => {
                                         const target = rule.targets?.[0]?.constraint?.value || rule.id;
                                         this.log(`   🗑️ Đã xóa Page Rule: ${target} (${rule.id})`, 'info');
                                     });
                                 } else {
-                                    const skipped = (r.skipped_rulesets || []).length;
-                                    if (skipped > 0) {
-                                        this.log(`ℹ️ ${r.domain} → Không xóa được ${skipped} ruleset bảo vệ, đã bỏ qua`, 'warning');
-                                    } else {
-                                        this.log(`ℹ️ ${r.domain} → Không có ruleset nào để xóa`, 'info');
-                                    }
+                                    this.log(`ℹ️ ${r.domain} → Không có rule trùng lặp`, 'info');
                                 }
                             } else {
                                 errorCount++;
-                                totalDeleted += r.deleted_ruleset_count || 0;
+                                totalDuplicateRulesDeleted += r.deleted_rule_count || 0;
+                                totalEmptyRulesetsDeleted += r.deleted_ruleset_count || 0;
                                 totalPageRulesDeleted += r.deleted_page_rule_count || 0;
-                                if ((r.deleted_ruleset_count || 0) + (r.deleted_page_rule_count || 0) > 0) {
-                                    this.log(`⚠️ ${r.domain} → Đã xóa một phần: ${r.deleted_ruleset_count || 0} redirect ruleset(s), ${r.deleted_page_rule_count || 0} Page Rule(s)`, 'warning');
+                                if (r.deleted_count > 0) {
+                                    this.log(`⚠️ ${r.domain} → Đã dọn một phần: ${r.deleted_rule_count || 0} rule Rulesets trùng, ${r.deleted_page_rule_count || 0} Page Rule trùng`, 'warning');
                                 }
                                 const detailErrors = Array.isArray(r.errors) && r.errors.length
                                     ? r.errors.map(e => e.error || JSON.stringify(e)).join(' | ')
@@ -1875,7 +2046,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                         });
                         
                         this.updateProgress(domains.length, domains.length, successCount, errorCount);
-                        this.log(`Hoàn thành xóa. Tổng cộng xóa ${totalDeleted} ruleset(s) và ${totalPageRulesDeleted} Page Rule(s)`, 'info');
+                        this.log(`Hoàn thành. Đã xóa ${totalDuplicateRulesDeleted} rule Rulesets trùng, ${totalPageRulesDeleted} Page Rule trùng và ${totalEmptyRulesetsDeleted} Ruleset rỗng`, 'info');
                         
                         this.currentResults = result.results;
                     } else {
@@ -1888,9 +2059,89 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                 }
             }
 
-            displayResultsTable(results) {
+            async deleteRedirectRules() {
+                const domains = this.getDomains();
+                if (domains.length === 0) {
+                    Swal.fire({
+                        icon: 'warning',
+                        title: 'Không có domain',
+                        text: 'Vui lòng nhập ít nhất một domain để xóa Redirect Rules.',
+                        confirmButtonColor: '#667eea'
+                    });
+                    return;
+                }
+
+                const confirmation = await Swal.fire({
+                    title: 'Xóa toàn bộ Redirect Rules?',
+                    text: `Thao tác này xóa các Rulesets thuộc Redirect Rules cho ${domains.length} zone(s). Page Rules và các Rules khác sẽ được giữ nguyên. Nếu nhập subdomain, thao tác áp dụng cho toàn bộ zone cha.`,
+                    icon: 'warning',
+                    showCancelButton: true,
+                    confirmButtonText: 'Xóa Redirect Rules',
+                    cancelButtonText: 'Hủy',
+                    confirmButtonColor: '#d33',
+                    cancelButtonColor: '#6c757d'
+                });
+                if (!confirmation.isConfirmed) return;
+
+                this.setProcessing(true);
+                this.log(`🗑️ Đang xóa toàn bộ Redirect Rules cho ${domains.length} domain(s); Page Rules sẽ được giữ nguyên...`, 'warning');
+                this.showProgress(true);
+                this.updateProgress(0, domains.length);
+
+                try {
+                    const result = await this.makeRequest('delete_redirect_rules', {
+                        domains: domains.join('\n')
+                    });
+                    if (!result.success) {
+                        this.log(`❌ Lỗi: ${result.error || 'Không thể xóa Redirect Rules'}`, 'error');
+                        return;
+                    }
+
+                    let successCount = 0;
+                    let errorCount = 0;
+                    let totalAffected = 0;
+                    result.results.forEach(item => {
+                        totalAffected += item.deleted_count || 0;
+                        const affectedRulesets = item.deleted_rulesets || [];
+                        if (item.success) {
+                            successCount++;
+                            if (affectedRulesets.length === 0) {
+                                this.log(`ℹ️ ${item.domain} → Không có Redirect Rules để xóa`, 'info');
+                            }
+                        } else {
+                            errorCount++;
+                        }
+
+                        if (affectedRulesets.length > 0) {
+                            this.log(`${item.success ? '✅' : '⚠️'} ${item.domain} → Đã xử lý ${affectedRulesets.length} Redirect Rules ruleset(s)`, item.success ? 'success' : 'warning');
+                            affectedRulesets.forEach(ruleset => {
+                                const resultText = ruleset.cleared ? 'đã làm trống rules' : 'đã xóa ruleset';
+                                this.log(`   🗑️ ${ruleset.name} (${ruleset.id}) — ${resultText}`, 'info');
+                            });
+                        }
+                        if (!item.success) {
+                            this.log(`❌ ${item.domain} → ${item.error || 'Xóa Redirect Rules thất bại'}`, 'error');
+                        }
+                    });
+
+                    this.updateProgress(domains.length, domains.length, successCount, errorCount);
+                    this.log(`Hoàn tất: đã xử lý ${totalAffected} Redirect Rules ruleset(s) trên ${successCount} domain(s); Page Rules không bị thay đổi.`, 'info');
+                    this.currentResults = result.results;
+                } catch (error) {
+                    this.log(`❌ Lỗi kết nối: ${error.message}`, 'error');
+                } finally {
+                    this.setProcessing(false);
+                }
+            }
+
+            displayResultsTable(results, canonicalMode = false) {
                 const table = document.getElementById('resultsTable');
                 const tbody = document.getElementById('resultsTableBody');
+                document.getElementById('oldRulesetsResultsHeader').hidden = canonicalMode;
+                document.getElementById('oldPageRulesResultsHeader').hidden = canonicalMode;
+                document.getElementById('newRuleResultsHeader').textContent = canonicalMode
+                    ? 'Canonical Transform Rule'
+                    : 'Rule mới';
                 
                 tbody.innerHTML = '';
                 
@@ -1901,20 +2152,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                     const statusClass = result.success ? 'status-success' : 'status-error';
                     const statusText = result.success ? 'Thành công' : 'Thất bại';
                     const escapedMessage = this.escapeHtml(result.message || '');
+                    const actionButtons = canonicalMode
+                        ? `<button type="button" class="btn btn-sm btn-outline-info" onclick="window.bulkRedirectManager.runSingleDomainAction('check', '${escapedDomain}')">Kiểm tra Zone</button>`
+                        : `
+                            <button type="button" class="btn btn-sm btn-outline-info" onclick="window.bulkRedirectManager.runSingleDomainAction('check', '${escapedDomain}')">Kiểm tra</button>
+                            <button type="button" class="btn btn-sm btn-outline-success" onclick="window.bulkRedirectManager.runSingleDomainAction('create', '${escapedDomain}')">Redirect</button>
+                            <button type="button" class="btn btn-sm btn-outline-danger" onclick="window.bulkRedirectManager.runSingleDomainAction('delete', '${escapedDomain}')">Xóa</button>
+                        `;
                     
                     row.innerHTML = `
                         <td><strong>${result.domain}</strong></td>
                         <td><code>${result.zone_id}</code></td>
-                        <td><span class="badge bg-info">${result.old_rulesets_deleted ?? 0}</span></td>
-                        <td><span class="badge bg-info">${result.old_page_rules_deleted ?? 0}</span></td>
+                        <td${canonicalMode ? ' hidden' : ''}><span class="badge bg-info">${result.old_rulesets_deleted ?? 0}</span></td>
+                        <td${canonicalMode ? ' hidden' : ''}><span class="badge bg-info">${result.old_page_rules_deleted ?? 0}</span></td>
                         <td><span class="badge ${result.new_ruleset_created !== 'N/A' && result.new_ruleset_created !== 'Không' ? 'bg-success' : 'bg-secondary'}">${result.new_ruleset_created}</span></td>
                         <td><span class="status-badge ${statusClass}">${statusText}</span></td>
                         <td><small class="text-muted">${escapedMessage}</small></td>
                         <td>
                             <div class="d-flex flex-wrap gap-1 justify-content-center">
-                                <button type="button" class="btn btn-sm btn-outline-info" onclick="window.bulkRedirectManager.runSingleDomainAction('check', '${escapedDomain}')">Kiểm tra</button>
-                                <button type="button" class="btn btn-sm btn-outline-success" onclick="window.bulkRedirectManager.runSingleDomainAction('create', '${escapedDomain}')">Redirect</button>
-                                <button type="button" class="btn btn-sm btn-outline-danger" onclick="window.bulkRedirectManager.runSingleDomainAction('delete', '${escapedDomain}')">Xóa</button>
+                                ${actionButtons}
                             </div>
                         </td>
                     `;
@@ -1942,7 +2198,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                     preserve_path: document.getElementById('preservePathCheck').checked ? '1' : '',
                     preserve_query: document.getElementById('preserveQueryCheck').checked ? '1' : '',
                     delete_old: document.getElementById('deleteOldCheck').checked ? '1' : '',
-                    all_incoming_requests: document.getElementById('allIncomingRequestsCheck').checked ? '1' : ''
+                    all_incoming_requests: document.getElementById('allIncomingRequestsCheck').checked ? '1' : '',
+                    redirect_method: document.getElementById('redirectMethodSelect').value
                 };
 
                 if (mode === 'create' && !extraData.target_url) {
@@ -1988,18 +2245,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                     }
 
                     if (mode === 'delete') {
+                        const removedSummary = `${result.deleted_rule_count || 0} rule(s) trùng trong Rulesets, ${result.deleted_page_rule_count || 0} Page Rule trùng, ${result.deleted_ruleset_count || 0} Ruleset rỗng`;
                         if (result.success) {
                             this.updateProgress(1, 1, 1, 0);
-                            this.log(`🗑️ ${domain} → Đã xóa ${result.deleted_ruleset_count || 0} redirect ruleset(s) và ${result.deleted_page_rule_count || 0} Page Rule(s)`, 'success');
+                            this.log(`🧹 ${domain} → ${removedSummary}`, 'success');
                         } else {
                             this.updateProgress(1, 1, 0, 1);
                             this.log(`❌ ${domain} → ${result.error || 'Xóa thất bại'}`, 'error');
                         }
                         Swal.fire({
                             icon: result.success ? 'success' : 'error',
-                            title: result.success ? 'Xóa hoàn tất' : 'Xóa thất bại',
+                            title: result.success ? 'Dọn rule trùng hoàn tất' : 'Dọn rule trùng thất bại',
                             text: result.success
-                                ? `${domain} → ${result.deleted_ruleset_count || 0} redirect ruleset(s), ${result.deleted_page_rule_count || 0} Page Rule(s)`
+                                ? `${domain} → ${removedSummary}`
                                 : (result.error || 'Không rõ lỗi'),
                             confirmButtonColor: '#667eea'
                         });
@@ -2074,7 +2332,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
             }
             
             generateCSV(results) {
-                const headers = ['Domain', 'Zone ID', 'Old Redirect Rulesets Deleted', 'Old Page Rules Deleted', 'New Ruleset Created', 'Success', 'Message'];
+                const headers = ['Domain', 'Zone ID', 'Old Redirect Rulesets Deleted', 'Old Page Rules Deleted', 'New Redirect Created', 'Success', 'Message'];
                 const rows = results.map(r => [
                     r.domain || '',
                     r.zone_id || '',

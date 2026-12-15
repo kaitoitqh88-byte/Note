@@ -64,6 +64,18 @@ final class AaPanelClient
         return $response;
     }
 
+    public function findExactWebsite(string $domain): ?array
+    {
+        $sites = $this->findRows('sites', $domain);
+        $matchingSites = array_values(array_filter($sites, static function (array $row) use ($domain): bool {
+            return isset($row['name']) && strcasecmp((string) $row['name'], $domain) === 0;
+        }));
+        if (count($matchingSites) > 1) {
+            throw new RuntimeException('Multiple aaPanel website records match this domain; refusing an ambiguous migration.');
+        }
+        return $matchingSites === [] ? null : $matchingSites[0];
+    }
+
     public function removeExistingResources(string $domain, string $databaseName): array
     {
         $sites = $this->findRows('sites', $domain);

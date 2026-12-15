@@ -1,5 +1,18 @@
 # WordPress VPS Scanner - System Requirements
 
+## aaPanel Site Scanner qua SSH
+
+Trang `aapanel_site_scanner.php` chạy `scan_all_aapanel_sites.py` trên VPS đã lưu trong VPS Manager:
+
+1. Chọn VPS và nhập thư mục gốc website (mặc định `/www/wwwroot`).
+2. Ứng dụng tải script lên `/tmp` qua SFTP và thực thi bằng `python3`.
+3. Script tạm được xóa sau khi chạy; báo cáo được lưu tại `~/.aapanel_scan_reports` của tài khoản SSH.
+
+Yêu cầu:
+- Composer dependencies đã cài (`phpseclib/phpseclib`).
+- Tài khoản VPS có SSH/SFTP, Python 3 và quyền đọc các thư mục website; root thường cần thiết để quét đầy đủ.
+- Vào **Server Management → aaPanel Site Scanner** để chạy. Mật khẩu SSH được đọc từ VPS Manager phía máy chủ, không gửi xuống trình duyệt.
+
 ## PHP Extensions Required:
 
 ### For SSH Connection:

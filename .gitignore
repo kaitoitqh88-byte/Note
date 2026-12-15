@@ -9,6 +9,8 @@ aapanel.txt
 credentials.json
 google-drive-token.json
 vps.json
+aapanel_service_status.json
+aapanel_service_monitor.lock
 vps.txt
 taikhoan_vps.txt
 _vps_update_input.txt

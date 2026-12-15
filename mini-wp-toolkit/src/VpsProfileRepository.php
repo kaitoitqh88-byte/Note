@@ -23,9 +23,21 @@ final class VpsProfileRepository
             $name = trim((string) ($profile['name'] ?? ''));
             $result[] = [
                 'id' => (string) $id,
+                'ip' => (string) $profile['ip'],
                 'label' => ($name !== '' ? $name . ' — ' : '') . (string) $profile['ip'],
             ];
         }
+
+        usort($result, static function (array $left, array $right): int {
+            $leftIp = inet_pton($left['ip']);
+            $rightIp = inet_pton($right['ip']);
+
+            if ($leftIp === false || $rightIp === false) {
+                return strnatcasecmp($left['ip'], $right['ip']);
+            }
+
+            return strcmp($leftIp, $rightIp);
+        });
 
         return $result;
     }
@@ -93,6 +105,32 @@ final class VpsProfileRepository
             'panel_url' => rtrim($panelUrl, '/'),
             'aapanel_ca_bundle' => trim((string) ($profile['aapanel_ca_bundle'] ?? '')),
             'aapanel_verify_tls' => $verifyTls,
+        ];
+    }
+
+    public function getSshProfile(string $id): array
+    {
+        if ($id === '' || !ctype_digit($id)) {
+            throw new InvalidArgumentException('Select a VPS profile.');
+        }
+
+        $profiles = $this->readProfiles();
+        $profile = $profiles[(int) $id] ?? null;
+        if (!is_array($profile)) {
+            throw new InvalidArgumentException('The selected VPS profile was not found in vps.json.');
+        }
+
+        $ip = trim((string) ($profile['ip'] ?? ''));
+        $password = (string) ($profile['password'] ?? '');
+        if (filter_var($ip, FILTER_VALIDATE_IP) === false || $password === '') {
+            throw new RuntimeException('The selected VPS profile must include a valid IP and root SSH password.');
+        }
+
+        return [
+            'ip' => $ip,
+            'username' => 'root',
+            'password' => $password,
+            'ssh_port' => max(1, min(65535, (int) ($profile['ssh_port'] ?? 22))),
         ];
     }
 
