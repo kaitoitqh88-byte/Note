@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+require_once dirname(__DIR__, 2) . '/SshAuthPause.php';
 
 use phpseclib3\Net\SFTP;
 use phpseclib3\Net\SSH2;
@@ -185,13 +186,13 @@ final class SiteMigrator
         }
         $ssh = new SSH2($host, $port, 15);
         $ssh->setTimeout(600);
-        if (!$ssh->login($username, $password)) {
-            throw new RuntimeException('SSH authentication failed for the selected VPS profile.');
+        if (!\SshAuthPause::login($ssh, $username, $password, 'SiteMigrator')) {
+            throw new RuntimeException(\SshAuthPause::failureMessage('SSH authentication failed for the selected VPS profile.'));
         }
         $sftp = new SFTP($host, $port, 15);
         $sftp->setTimeout(600);
-        if (!$sftp->login($username, $password)) {
-            throw new RuntimeException('SFTP authentication failed for the selected VPS profile.');
+        if (!\SshAuthPause::login($sftp, $username, $password, 'SiteMigrator')) {
+            throw new RuntimeException(\SshAuthPause::failureMessage('SFTP authentication failed for the selected VPS profile.'));
         }
         return ['ssh' => $ssh, 'sftp' => $sftp];
     }

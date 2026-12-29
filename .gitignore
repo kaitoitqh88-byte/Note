@@ -11,6 +11,7 @@ google-drive-token.json
 vps.json
 aapanel_service_status.json
 aapanel_service_monitor.lock
+ssh_login_failures.json
 vps.txt
 taikhoan_vps.txt
 _vps_update_input.txt
@@ -50,3 +51,11 @@ vendor/
 
 # Testing
 phpunit.xml
+# Theo dõi CPU (cpu_monitor_run.php): lịch sử, trạng thái, cảnh báo
+data/cpu_monitor/
+# Theo dõi website (site_monitor_run.php)
+data/site_monitor/
+# Site từng bị tấn công (site_attack_blocker.php)
+data/site_attack_blocker/
+# Token Google Search Console (gsc_index.php)
+data/gsc/

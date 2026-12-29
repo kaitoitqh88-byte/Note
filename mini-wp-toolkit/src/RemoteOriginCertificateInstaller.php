@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+require_once dirname(__DIR__, 2) . '/SshAuthPause.php';
 
 use phpseclib3\Net\SFTP;
 use phpseclib3\Net\SSH2;
@@ -40,12 +41,12 @@ final class RemoteOriginCertificateInstaller
         }
         $ssh = new SSH2($host, $port, 15);
         $ssh->setTimeout(120);
-        if (!$ssh->login($username, $password)) {
-            throw new RuntimeException('SSH authentication failed for the selected VPS profile.');
+        if (!\SshAuthPause::login($ssh, $username, $password, 'RemoteOriginCertificateInstaller')) {
+            throw new RuntimeException(\SshAuthPause::failureMessage('SSH authentication failed for the selected VPS profile.'));
         }
         $sftp = new SFTP($host, $port, 15);
-        if (!$sftp->login($username, $password)) {
-            throw new RuntimeException('SFTP authentication failed for the selected VPS profile.');
+        if (!\SshAuthPause::login($sftp, $username, $password, 'RemoteOriginCertificateInstaller')) {
+            throw new RuntimeException(\SshAuthPause::failureMessage('SFTP authentication failed for the selected VPS profile.'));
         }
 
         $configPath = self::NGINX_VHOST_DIRECTORY . '/' . $domain . '.conf';

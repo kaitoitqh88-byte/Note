@@ -1,4 +1,5 @@
 <?php
+require_once dirname(__DIR__) . '/SshAuthPause.php';
 // ================= SSH Terminal Functionality (phpseclib) =================
 
 require_once __DIR__ . '/../vendor/autoload.php';
@@ -33,8 +34,8 @@ if (isset($_POST['ajax_vps_ip']) && isset($_POST['ssh_cmd'])) {
     if ($selected_vps && $cmd) {
         try {
             $ssh = new SSH2($selected_vps['ip']);
-            if (!$ssh->login($selected_vps['username'], $selected_vps['password'])) {
-                $result['error'] = 'Đăng nhập SSH thất bại!';
+            if (!\SshAuthPause::login($ssh, $selected_vps['username'], $selected_vps['password'], 'SSH Multi Terminal')) {
+                $result['error'] = \SshAuthPause::failureMessage('Đăng nhập SSH thất bại!');
             } else {
                 $result['output'] = $ssh->exec($cmd);
             }

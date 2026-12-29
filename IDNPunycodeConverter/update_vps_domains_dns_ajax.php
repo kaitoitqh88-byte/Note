@@ -525,7 +525,8 @@ if (empty($_SESSION['csrf_token'])) {
     $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
 }
 
-$toolPassword = getenv('VPS_DNS_TOOL_PASSWORD');
+require_once dirname(__DIR__) . '/includes/tool_env.php';
+$toolPassword = toolEnv('VPS_DNS_TOOL_PASSWORD');
 $passwordConfigured = is_string($toolPassword) && strlen($toolPassword) >= 16;
 $authenticated = !empty($_SESSION['vps_dns_authenticated']);
 

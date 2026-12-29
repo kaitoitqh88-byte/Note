@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+require_once dirname(__DIR__, 2) . '/SshAuthPause.php';
 
 use phpseclib3\Net\SSH2;
 
@@ -30,8 +31,8 @@ final class RemoteWpCli implements WpCliInterface
         $this->ssh = new SSH2($host, $port, 15);
         $this->ssh->setTimeout($this->timeout);
 
-        if (!$this->ssh->login($username, $password)) {
-            throw new RuntimeException('SSH authentication failed for the selected VPS profile.');
+        if (!\SshAuthPause::login($this->ssh, $username, $password, 'RemoteWpCli')) {
+            throw new RuntimeException(\SshAuthPause::failureMessage('SSH authentication failed for the selected VPS profile.'));
         }
     }
 

@@ -1,0 +1,189 @@
+# Kiểm tra và xử lý CPU cao (4.15)
+
+Trang: `cpu_doctor.php` · Logic: `CpuDoctor.php` (dùng chung kiểm tra IP với `SiteAttackBlocker.php`) · Test: `tests/CpuDoctorTest.php`
+
+Tìm nguyên nhân CPU cao trên nhiều VPS aaPanel cùng lúc qua SSH. Công cụ cho biết tiến trình nào đang ngốn CPU,
+website và IP nào gây tải, truy vấn MySQL nào chạy lâu, rồi xử lý ngay trên trang:
+**chặn IP** bằng tường lửa, **gỡ chặn**, **khởi động lại PHP-FPM**.
+
+## Chức năng
+
+| Chức năng | Làm gì | Thay đổi VPS? |
+|---|---|---|
+| Kiểm tra nhiều VPS | Chẩn đoán nhanh từng VPS, gộp vào bảng tổng quan (AJAX, chạy song song) | Không, chỉ đọc |
+| Chi tiết & xử lý | Báo cáo đầy đủ một VPS: nhận định, IP nghi vấn, tiến trình, MySQL, top website, IP đang chặn | Không, chỉ đọc |
+| Chặn IP đã chọn | Thêm luật chặn vào ufw (hoặc iptables), ngắt kết nối đang mở của IP đó | Có, gỡ được |
+| Gỡ chặn | Xoá luật chặn do công cụ tạo (ghi chú `cpu-doctor`) | Có |
+| Khởi động lại PHP-FPM | Restart một phiên bản PHP-FPM (website dùng bản đó gián đoạn vài giây) | Có |
+
+## Cách dùng
+1. Đặt `VPS_DNS_TOOL_PASSWORD` (≥ 16 ký tự) trong `.env`, đăng nhập trang bằng mật khẩu này. Trang chỉ chạy qua HTTPS
+   (hoặc HTTP từ localhost). SSH vào VPS bằng tài khoản/mật khẩu trong `vps.json`.
+2. Tick các VPS cần kiểm tra (có ô lọc, Chọn tất cả), chọn:
+   - **Xét log**: số phút log truy cập gần nhất đem ra phân tích (2, 5, 10, 15 phút; mặc định 5).
+   - **Song song**: số VPS kiểm tra cùng lúc (1–8; mặc định 4).
+3. Bấm **Kiểm tra các VPS đã chọn**. Bảng **Kết quả** hiện từng VPS khi xong:
+   - trạng thái Cao / Trung bình / Bình thường;
+   - % CPU bận, load / số nhân, RAM còn;
+   - nhóm tiến trình ngốn CPU nhất, số IP nghi vấn, các nhận định chính.
+   VPS lỗi SSH chỉ báo lỗi ở dòng của nó, không làm dừng các VPS khác.
+4. Bấm **Chi tiết & xử lý** ở VPS cần xem để mở báo cáo đầy đủ:
+   - **Nhận định**: kết luận nguyên nhân (xem phần “Nhận định tự động”).
+   - **IP truy cập nhiều**: IP gộp qua mọi website, kèm số request, 404, số lần dò file, dò mật khẩu, website,
+     lý do nghi vấn, URL bị gọi nhiều nhất, User-Agent. IP đề xuất chặn được tick sẵn. IP Cloudflare/whitelist
+     có nhãn “Bảo vệ”, IP đã chặn có nhãn “Đã chặn”.
+   - **Tiến trình dùng CPU**: theo nhóm (quy về % toàn máy) và từng tiến trình (PID, user, lệnh đầy đủ).
+   - **Truy vấn MySQL đang chạy**: 15 truy vấn lâu nhất.
+   - **Top website theo số request** trong cửa sổ log.
+   - **IP đang chặn bởi công cụ này**, có ô tick để gỡ.
+5. Xử lý:
+   - Tick IP và bấm **Chặn IP đã chọn**. Có thể nhập thêm IP/CIDR thủ công, cách nhau bởi dấu cách hoặc dấu phẩy.
+   - Nếu PHP-FPM treo hoặc ngốn CPU bất thường sau khi đã chặn nguồn tải: chọn phiên bản và bấm **Khởi động lại PHP-FPM**.
+   - Sau mỗi thao tác, trang tự chẩn đoán lại để thấy ngay kết quả.
+6. Lặp lại **Kiểm tra lại** sau 1–2 phút để xác nhận CPU giảm.
+
+## Phương án làm việc
+
+### Bước 1: Thu thập dữ liệu (script chẩn đoán chỉ đọc)
+Trang gửi một script bash qua SSH (`buildDiagnoseScript`), chạy một lần và in kết quả dạng dòng có nhãn
+(`SYS`, `PROC`, `SQL`, `SITE`, `IP`, `IGNORE`, `BLOCKED`, `PHP`). Thời gian cửa sổ log giới hạn 1–30 phút.
+
+| Dữ liệu | Lấy từ đâu |
+|---|---|
+| Load 1/5/15 phút, số nhân, uptime | `/proc/loadavg`, `nproc`, `/proc/uptime` |
+| RAM, swap (MB) | `free -m` |
+| % CPU us / sy / wa / st / id | `top -bn2 -d2`, chỉ dùng **mẫu thứ 2** (mẫu đầu là trung bình từ lúc khởi động, không đúng mức hiện tại) |
+| Tiến trình đang dùng CPU | Mẫu thứ 2 của `top`: PID, user, %CPU, %RAM, tên, lệnh (300 ký tự) |
+| MySQL | Mật khẩu root lấy từ `/www/server/panel/data/default.db` (bảng `config`), truyền qua biến `MYSQL_PWD` (không lộ trên dòng lệnh). Đếm số kết nối và số đang chạy, lấy 15 truy vấn lâu nhất từ `information_schema.processlist` |
+| Log truy cập | `/www/wwwlogs/<site>.log` (bỏ `*error.log`, `access.log`): đọc 30.000 dòng cuối mỗi file, chỉ giữ các dòng thuộc W phút gần nhất |
+| Whitelist Fail2ban | Dòng `ignoreip` trong `/etc/fail2ban/jail.local`, `jail.d/*.local`, `jail.d/*.conf` |
+| IP đang chặn | ufw (nếu đang bật) hoặc iptables, lọc luật có ghi chú `cpu-doctor` |
+| Phiên bản PHP-FPM | `/www/server/php/*/sbin/php-fpm` |
+
+Với mỗi website, `awk` đếm theo IP:
+- tổng request và số 404;
+- **dò mật khẩu**: `POST` vào `wp-login.php` hoặc `xmlrpc.php`;
+- **dò file nhạy cảm**: `.env`, `.git/`, `.sql(.gz)`, file nén/backup (`.zip .tar .gz .rar .7z .bak .old .swp`), `phpinfo`,
+  `/administrator/`, `wp-konfig`, `.aws`, `phpunit`, `cgi-bin`, `.cgi`, `.well-known/*.php`, `alfa`, `shell.php`, `wso.php`;
+- User-Agent và URL bị gọi nhiều nhất.
+Chỉ IP có từ 20 request trở lên trong cửa sổ mới được in ra.
+
+### Bước 2: Phân tích (`CpuDoctor::analyze`, chạy trên máy chủ công cụ)
+1. **Nhóm tiến trình**:
+   - gộp các tiến trình cùng tên (mọi `php-fpm: pool …` thành `php-fpm`);
+   - quy %CPU của `top` (tính trên 1 nhân) về % toàn máy bằng cách chia cho số nhân;
+   - đánh dấu tiến trình **lạ** nếu tên không nằm trong danh sách quen thuộc (web, PHP, MySQL, Redis, aaPanel, cron, công cụ hệ thống, luồng kernel).
+2. **Gộp IP qua mọi website**, rồi gắn nhãn:
+   - `cloudflare`: IP thuộc dải Cloudflare (log không có IP thật);
+   - `protected`: Cloudflare, IP nội bộ/loopback, IP của chính VPS, `ignoreip` của Fail2ban, `SITE_BLOCKER_WHITELIST`;
+   - `blocked`: đã bị công cụ chặn;
+   - `fake_bot`: xưng Googlebot/Bingbot nhưng IP nằm ngoài dải thật của Google/Bing.
+3. **Lý do nghi vấn** (ngưỡng trong `CpuDoctor::THRESHOLDS`):
+
+| Dấu hiệu | Điều kiện |
+|---|---|
+| Dò đường dẫn | ≥ 150 request và ≥ 50% là 404 |
+| Không có User-Agent | ≥ 150 request và UA rỗng hoặc `-` |
+| Dò file nhạy cảm | ≥ 5 lần |
+| Dò mật khẩu WordPress | ≥ 10 lần `POST wp-login.php / xmlrpc.php` |
+| Giả danh bot tìm kiếm | ≥ 50 request, UA Googlebot/Bingbot, IP ngoài dải thật |
+| Quá nhiều request | ≥ 600 request trong cửa sổ |
+
+   IP **được đề xuất chặn** khi có ít nhất một lý do, không thuộc nhóm bảo vệ và chưa bị chặn. Danh sách được xếp IP đề xuất lên đầu, sau đó theo số request.
+4. **Mức độ của VPS**:
+   - **Cao**: CPU bận ≥ 80% hoặc load 1 phút ≥ 1,5 × số nhân.
+   - **Trung bình**: CPU bận ≥ 50% hoặc load ≥ số nhân.
+   - Còn lại là **Bình thường**.
+
+### Bước 3: Nhận định tự động
+| Nhận định | Khi nào | Nên làm |
+|---|---|---|
+| CPU bình thường | Mức Bình thường | CPU cao theo đợt: quét lại đúng lúc đang cao |
+| iowait cao | `wa` ≥ 20% | Ổ đĩa chậm, đang backup hoặc ghi log lớn: kiểm tra tác vụ backup/cron |
+| CPU steal cao | `st` ≥ 10% | Máy chủ vật lý quá tải: báo nhà cung cấp |
+| Tiến trình lạ | Tiến trình không quen dùng ≥ 10% CPU | Nghi mã độc/đào coin: xem lệnh, user, kiểm tra ngay (dùng thêm 4.16 Quét webshell) |
+| Web/PHP ngốn CPU | Nhóm đầu là php-fpm/lsphp/nginx/httpd ≥ 20% | Xem bảng IP và top website: thường do bot hoặc lưu lượng dồn vào vài site |
+| MySQL ngốn CPU | mysqld/mariadbd ≥ 20% | Xem truy vấn chạy lâu: plugin nặng, bot gọi trang tìm kiếm/lọc |
+| IP tấn công | Có IP đề xuất chặn | Chặn IP đã chọn |
+| Phần lớn request từ Cloudflare | > 50% request đến từ IP Cloudflare | Chặn ở tầng ứng dụng bằng 4.13 Chặn tấn công Website (đọc `CF-Connecting-IP`) hoặc chặn bằng luật trên Cloudflare; **không** chặn IP Cloudflare bằng tường lửa |
+| Hết RAM, dùng nhiều swap | Swap dùng > 50% và RAM còn < 10% | Giảm `pm.max_children` của PHP-FPM, bật/tăng cache, nâng RAM |
+| Truy vấn MySQL chậm | Truy vấn chạy ≥ 10 giây | Tìm plugin/trang gây truy vấn, thêm index hoặc cache |
+
+### Bước 4: Xử lý
+**Chặn IP** (`buildFirewallScript('block', …)`):
+1. Mỗi mục được chuẩn hoá bằng `SiteAttackBlocker::normalizeEntry`: chỉ nhận IP/CIDR hợp lệ, CIDR không rộng hơn
+   IPv4 `/16` hoặc IPv6 `/32`. Tối đa 500 mục mỗi lần.
+2. Ngay trước khi chặn, trang **chẩn đoán lại** VPS để lấy whitelist Fail2ban mới nhất. Mục nào trùng Cloudflare,
+   IP nội bộ, IP của VPS hoặc whitelist thì cả thao tác bị từ chối.
+3. Trên VPS:
+   - Nếu ufw đang bật: `ufw prepend deny from <ip> comment 'cpu-doctor'` (máy không hỗ trợ `prepend` thì dùng `insert 1`).
+   - Nếu không có ufw: `iptables`/`ip6tables -I INPUT -s <ip> -m comment --comment cpu-doctor -j DROP`, có kiểm tra trước để không thêm trùng luật.
+   - Ngắt kết nối đang mở: `ss -K dst <ip>` và `conntrack -D -s <ip>` (nếu máy có `conntrack`).
+4. Chặn áp dụng cho **toàn VPS**, mọi website. Luật tồn tại tới khi gỡ; ufw giữ được qua khởi động lại.
+
+**Gỡ chặn** (`buildFirewallScript('unblock', …)`): `ufw delete deny from <ip>` hoặc `iptables -D` đúng luật có ghi chú `cpu-doctor`.
+Chỉ gỡ luật do công cụ tạo.
+
+**Khởi động lại PHP-FPM** (`buildRestartPhpScript`): phiên bản phải là 2–3 chữ số (ví dụ `74`, `84`).
+Lệnh chạy là `/etc/init.d/php-fpm-<ver> restart` (không có thì dùng `systemctl restart php-fpm-<ver>`).
+Sau 1 giây, công cụ kiểm tra tiến trình `php/<ver>/` đã chạy lại.
+
+## Quy trình xử lý CPU cao đề xuất
+Công cụ xử lý được nguồn tải từ IP. Các nguyên nhân khác cần sửa trên VPS; đây là các bước đã dùng thực tế:
+
+1. **Xác định nhóm gây tải** bằng Kiểm tra các VPS đã chọn, rồi Chi tiết & xử lý:
+   - Nhóm đầu là php-fpm/nginx: sang bước 2.
+   - Nhóm đầu là MySQL: sang bước 4.
+   - Có tiến trình lạ: sang bước 5.
+   - `wa`/`st` cao: vấn đề ổ đĩa hoặc nhà cung cấp, không phải do website.
+2. **Lưu lượng web**:
+   - IP thật tấn công/quét: chặn ngay trên trang.
+   - Request chủ yếu qua Cloudflare: dùng 4.13 Chặn tấn công Website, hoặc tạo luật chặn theo User-Agent/ASN trên Cloudflare.
+     Ví dụ trên .26, bot giả `Chrome/131` gửi khoảng 10.600 request/giờ, kèm `meta-webindexer` và `ClaudeBot`.
+   - Bot gọi URL lỗi lặp lại (ví dụ link hỏng `${C.url}` trên .26): thêm luật nginx trả 404 sớm vào thư mục
+     `/www/server/panel/vhost/nginx/extension/<site>/` để request không chạm tới PHP. Sao lưu trước, chạy `nginx -t` trước khi reload.
+3. **Tác vụ nền chồng lấn**: kiểm tra `/etc/cron.d/`, `crontab -l` và Cron của aaPanel.
+   Ví dụ trên .26, WP-CLI `cron event run` cho nhiều site chạy 10 phút/lần nhưng mỗi vòng lâu hơn 10 phút, nên các vòng chồng lên nhau.
+   Cách sửa là thêm `flock -n` (không chạy chồng), `nice` (ưu tiên thấp) và `timeout` (giới hạn mỗi site).
+4. **MySQL**: xem truy vấn chạy lâu trong bảng; tìm plugin hoặc trang gây ra, thêm cache hoặc index; tắt plugin nặng nếu cần.
+5. **Tiến trình lạ**: ghi lại PID, user, lệnh; kiểm tra file thực thi và cron của user đó. Quét webshell các website
+   trên VPS bằng 4.16. Chỉ chặn hoặc xoá sau khi xác nhận là mã độc.
+6. **Cấu hình PHP**: nếu PHP-FPM ngốn CPU dù lưu lượng không lớn, kiểm tra cấu hình PHP:
+   - `php-fpm -m` thiếu `Zend OPcache` hoặc ionCube: có thể `php.ini` bị lỗi cú pháp, khiến PHP bỏ qua **toàn bộ** file
+     (ví dụ trên .115: giá trị `sendmail_path` có dấu `=` mà không đặt trong ngoặc kép). Sửa, sao lưu, rồi khởi động lại PHP-FPM.
+   - OPcache đầy (tỷ lệ trúng cache thấp) trên VPS nhiều site: cân nhắc tăng `opcache.memory_consumption` và
+     `max_accelerated_files`. Đây là thay đổi lâu dài, cần người quản trị đồng ý trước.
+7. **Xác nhận**: bấm Kiểm tra lại sau 1–2 phút, so sánh CPU bận, load và số request với lần trước.
+
+Mọi thay đổi lâu dài trên VPS (cron, nginx, php.ini, xoá file) đều phải sao lưu trước và được người quản trị đồng ý.
+
+## Những gì được thay đổi trên VPS
+| Thay đổi | Khi nào | Cách gỡ |
+|---|---|---|
+| Luật ufw/iptables `deny`/`DROP` có ghi chú `cpu-doctor` | Bấm Chặn IP | Gỡ chặn trên trang, hoặc `ufw delete deny from <ip>` |
+| Kết nối đang mở của IP bị ngắt | Bấm Chặn IP | — |
+| PHP-FPM khởi động lại | Bấm Khởi động lại PHP-FPM | — |
+
+Kiểm tra chỉ đọc, không tạo file nào trên VPS.
+
+## An toàn
+- Đăng nhập bằng mật khẩu công cụ, chống dò (khoá 15 phút sau 5 lần sai), mọi form/request có CSRF token.
+- Không bao giờ chặn: dải Cloudflare, IP nội bộ/loopback, IP của chính VPS, `ignoreip` của Fail2ban và các mục trong
+  `SITE_BLOCKER_WHITELIST` (biến `.env`, phân cách bằng dấu cách hoặc dấu phẩy). Whitelist được kiểm tra lại trên VPS ngay trước khi chặn.
+- Danh sách IP đưa vào script đã chuẩn hoá (chỉ gồm số, hex, `.`, `:`, `/`), nên không chèn lệnh được.
+  Phiên bản PHP chỉ nhận 2–3 chữ số.
+- Mật khẩu MySQL root đọc trên VPS và truyền qua biến môi trường, không đi qua máy chủ công cụ.
+- Chặn bằng tường lửa áp dụng cho toàn VPS. Website sau Cloudflare chỉ thấy IP Cloudflare, nên dùng 4.13 để chặn theo IP thật.
+
+## Kiểm thử
+```powershell
+php vendor/bin/phpunit tests/CpuDoctorTest.php
+```
+Test bao phủ:
+- đọc output chẩn đoán;
+- quy đổi %CPU theo số nhân, nhận diện tiến trình lạ;
+- gộp IP qua website, lý do nghi vấn và ngưỡng;
+- bảo vệ Cloudflare/whitelist, phát hiện bot giả;
+- mức độ VPS và nhận định;
+- script chặn/gỡ chặn và từ chối đầu vào xấu;
+- script khởi động lại PHP.

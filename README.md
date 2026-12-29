@@ -16,6 +16,15 @@ Dự án PHP để quản lý Cloudflare thông qua API, bao gồm quản lý DN
 - ✅ API RESTful hoàn chỉnh
 - ✅ Development Mode
 - ✅ Keyboard shortcuts và UX tối ưu
+- ✅ **Kiểm tra CPU cao nhiều VPS** (4.15): tìm tiến trình/website/IP gây tải, chặn IP, chặn bot theo User-Agent, dừng tiến trình / truy vấn MySQL, khởi động lại PHP-FPM, theo dõi 5 phút/lần và cảnh báo VPS CPU cao thường xuyên — xem [CPU_DOCTOR.md](CPU_DOCTOR.md)
+- ✅ **Quét webshell nhiều VPS** (4.16): quét nền, cách ly, làm sạch mã độc, xoá file — xem [WEBSHELL_SCANNER.md](WEBSHELL_SCANNER.md)
+- ✅ **Gỡ website hàng loạt** (4.17): gỡ trỏ 301, xoá source aaPanel (có sao lưu), xoá thư mục /www/wwwroot còn sót, xoá DNS/zone Cloudflare — xem [SITE_DECOMMISSION.md](SITE_DECOMMISSION.md)
+- ✅ **Đánh dấu site 301 trên aaPanel** (4.18): quét site đang chuyển hướng (HTTP thật qua Cloudflare + Redirect của aaPanel) trên nhiều VPS, ghi `301` vào mô tả site, có sao lưu — xem [REDIRECT_MARKER.md](REDIRECT_MARKER.md)
+- ✅ **Khôi phục site vào aaPanel** (4.19): tìm thư mục trong `/www/wwwroot` đang có vhost nhưng chưa có trong danh sách Website của aaPanel trên nhiều VPS, đăng ký lại (chỉ thêm dòng vào CSDL aaPanel, không sửa vhost/SSL), có hoàn tác; kèm chức năng đưa wp-config các site ngoài WP Toolkit về DB_USER = DB_NAME (user MySQL riêng) và ghi đúng mật khẩu vào aaPanel — xem [SITE_REGISTRAR.md](SITE_REGISTRAR.md)
+- ✅ **Theo dõi trạng thái website** (4.20): 5 phút/lần kiểm tra mọi site trên các VPS, uptime 7 ngày, lịch sử sự cố, cảnh báo Telegram — xem [SITE_MONITOR.md](SITE_MONITOR.md)
+- ✅ **Clone site + chuyển 301** (4.21): dán danh sách tên miền, clone site WordPress sang tên miền mới trên cùng VPS hoặc VPS khác, đổi mật khẩu quản trị, lưu SSL, tạo DNS rồi chuyển 301 các tên miền cũ; có chế độ chỉ clone code và hoàn tác 301 — xem [SITE_CLONE_301.md](SITE_CLONE_301.md)
+- ✅ **4.22 Tạo website mới** ([site_create.php](site_create.php)): tự chọn VPS trống nhất, cài WordPress trắng, SSL, DNS. Xem [SITE_CREATE.md](SITE_CREATE.md).
+- ✅ **6.10 Gửi lập chỉ mục Google** ([gsc_index.php](gsc_index.php)): nhập link rồi gửi cho Google index qua Search Console, tự xác minh site chưa có, kiểm tra link đã index chưa. Xem [GSC_INDEX.md](GSC_INDEX.md).
 
 ## 📋 Yêu cầu
 

@@ -323,6 +323,49 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                     break;
                 }
 
+                if ($mode === 'clear') {
+                    // URL đích trống: chỉ gỡ Redirect Rules và Page Rules chuyển hướng của đúng domain/subdomain nguồn
+                    // (kèm www.), giữ nguyên rule của host khác trong cùng zone.
+                    $rulesetResult = $api->deleteRedirectRulesForHost($zoneId, $domain);
+                    $pageRuleResult = $api->deleteRedirectPageRulesForHost($zoneId, $domain);
+                    $errors = array_merge($rulesetResult['errors'] ?? [], $pageRuleResult['errors'] ?? []);
+                    $errorText = $errors ? implode(' | ', array_map(function($item) {
+                        return ($item['name'] ?? 'Rule') . ': ' . ($item['error'] ?? 'Unknown error');
+                    }, $errors)) : null;
+
+                    $deletedRulesets = (int)($rulesetResult['deleted_rule_count'] ?? 0);
+                    $deletedPageRules = (int)($pageRuleResult['deleted_page_rule_count'] ?? 0);
+                    $cachePurge = null;
+                    if ($deletedRulesets + $deletedPageRules > 0) {
+                        try {
+                            $purgeResult = $api->purgeCache($zoneId);
+                            $cachePurge = [
+                                'success' => !empty($purgeResult['success']),
+                                'message' => !empty($purgeResult['success'])
+                                    ? 'Purge Cache thành công'
+                                    : ($purgeResult['errors'][0]['message'] ?? 'Cloudflare không xác nhận Purge Cache thành công')
+                            ];
+                        } catch (Exception $purgeError) {
+                            $cachePurge = ['success' => false, 'message' => $purgeError->getMessage()];
+                        }
+                    }
+
+                    echo json_encode([
+                        'success' => empty($errors),
+                        'domain' => $domain,
+                        'zone_id' => $zoneId,
+                        'deleted_ruleset_count' => $deletedRulesets,
+                        'deleted_page_rule_count' => $deletedPageRules,
+                        'deleted_rules' => $rulesetResult['deleted_rules'] ?? [],
+                        'skipped_rules' => $rulesetResult['skipped_rules'] ?? [],
+                        'deleted_page_rules' => $pageRuleResult['deleted_page_rules'] ?? [],
+                        'cache_purge' => $cachePurge,
+                        'errors' => $errors,
+                        'error' => $errorText
+                    ]);
+                    break;
+                }
+
                 if ($mode === 'delete') {
                     $deleteResult = $api->findAndDeleteOldRedirectRules($zoneId);
                     $errorText = $deleteResult['error'] ?? null;
@@ -1021,6 +1064,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                                         placeholder="https://example.com"
                                     >
                                     <div class="form-text small">Khai báo Canonical sẽ đặt URL này trong HTTP header Link cho mọi request của từng domain nguồn; không redirect.</div>
+                                    <div class="form-text small text-danger">Để trống URL đích (hoặc dòng <code>domain =&gt;</code> không có đích) rồi bấm Tạo redirect: xoá Redirect Rules và Page Rules chuyển hướng của đúng domain/subdomain nguồn (kèm www.); rule của host khác trong zone được giữ nguyên.</div>
                                 </div>
                                 <div class="col-md-4">
                                     <label for="statusCodeSelect" class="form-label small text-muted">Mã redirect</label>
@@ -1280,6 +1324,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                 const lines = input.split(/\r?\n/);
 
                 const normalizeTarget = (rawTarget, lineNumber) => {
+                    // URL đích trống = xoá Redirect Rules + Page Rules của domain nguồn.
+                    if (!rawTarget || !rawTarget.trim()) return '';
                     const target = /^[a-z][a-z\d+.-]*:\/\//i.test(rawTarget)
                         ? rawTarget
                         : `https://${rawTarget}`;
@@ -1316,7 +1362,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
 
                 const addBatch = (domains, rawTarget, lineNumber) => {
                     const target = normalizeTarget(rawTarget, lineNumber);
-                    if (target && domains.length) {
+                    if (target !== null && domains.length) {
                         batches.push({ domains: [...domains], target });
                     }
                 };
@@ -1345,7 +1391,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                         return;
                     }
 
-                    const groupTarget = line.match(/Trỏ\s*sang\s*:\s*(.+)$/i);
+                    const groupTarget = line.match(/Trỏ\s*sang\s*:\s*(.*)$/i);
 
                     const groupArrowTarget = line.match(/^\s*=+\s*>{1,2}\s*(.+?)\s*$/);
                     if (groupArrowTarget) {
@@ -1370,7 +1416,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
 
                     const tripleArrowParts = line.split('>>>');
                     if (tripleArrowParts.length > 1) {
-                        if (tripleArrowParts.length !== 2 || !tripleArrowParts[0].trim() || !tripleArrowParts[1].trim()) {
+                        if (tripleArrowParts.length !== 2 || !tripleArrowParts[0].trim()) {
                             errors.push(`Dòng ${index + 1}: định dạng “domain >>> URL đích” không hợp lệ.`);
                             return;
                         }
@@ -1391,7 +1437,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                     if (arrowParts.length > 1) {
                         const sourceDomain = normalizeSourceDomain(arrowParts[0].trim());
                         const rawTarget = arrowParts.slice(1).join('=>').trim();
-                        if (arrowParts.length !== 2 || !sourceDomain || !rawTarget) {
+                        if (arrowParts.length !== 2 || !sourceDomain) {
                             errors.push(`Dòng ${index + 1}: định dạng “domain => URL đích” không hợp lệ.`);
                             return;
                         }
@@ -1403,7 +1449,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
 
                     const parts = line.split('»»»');
                     if (parts.length > 1) {
-                        if (parts.length !== 2 || !parts[0].trim() || !parts[1].trim()) {
+                        if (parts.length !== 2 || !parts[0].trim()) {
                             errors.push(`Dòng ${index + 1}: định dạng “domain »»» URL đích” không hợp lệ.`);
                             return;
                         }
@@ -1724,7 +1770,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                     return;
                 }
                 
-                if ((canonicalMode || !this.redirectBatches) && !targetUrl) {
+                if (canonicalMode && !targetUrl) {
                     Swal.fire({
                         icon: 'warning',
                         title: 'Thiếu URL đích',
@@ -1746,7 +1792,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                                 ${batches.map((batch, index) => `
                                     <div class="mb-3">
                                         <strong>Nhóm ${index + 1} (${batch.domains.length} domain)</strong><br>
-                                        Đích: <code>${this.escapeHtml(batch.target)}</code>
+                                        ${!canonicalMode && !batch.target
+                                            ? '<span class="text-danger fw-bold">Đích trống → XOÁ Redirect Rules và Page Rules chuyển hướng của đúng các domain/subdomain dưới đây (kèm www.)</span>'
+                                            : `Đích: <code>${this.escapeHtml(batch.target)}</code>`}
                                         <ul class="mb-0">
                                             ${batch.domains.map(domain => `<li><code>${this.escapeHtml(domain)}</code></li>`).join('')}
                                         </ul>
@@ -1795,9 +1843,75 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
 
                     for (let batchIndex = 0; batchIndex < batches.length; batchIndex++) {
                         const batch = batches[batchIndex];
-                        this.log(`📦 Nhóm ${batchIndex + 1}/${batches.length} → ${this.escapeHtml(batch.target)} (${batch.domains.length} domain)`, 'info');
+                        const clearMode = !canonicalMode && !batch.target;
+                        this.log(`📦 Nhóm ${batchIndex + 1}/${batches.length} → ${clearMode ? '(đích trống — xoá rules & page rules)' : this.escapeHtml(batch.target)} (${batch.domains.length} domain)`, clearMode ? 'warning' : 'info');
 
                         for (const domain of batch.domains) {
+
+                            if (clearMode) {
+                                try {
+                                    const response = await this.requestSingleDomain('clear', domain);
+                                    const rulesetsDeleted = Number(response.deleted_ruleset_count || 0);
+                                    const pageRulesDeleted = Number(response.deleted_page_rule_count || 0);
+                                    const ok = Boolean(response.success);
+                                    const message = ok
+                                        ? `Đã xoá ${rulesetsDeleted} Redirect Rule, ${pageRulesDeleted} Page Rule`
+                                        : (response.error || 'Cloudflare không trả về lý do lỗi.');
+                                    processedDomains.push({
+                                        domain,
+                                        zone_id: response.zone_id || 'N/A',
+                                        old_rulesets_deleted: rulesetsDeleted,
+                                        old_page_rules_deleted: pageRulesDeleted,
+                                        new_ruleset_created: 'Không',
+                                        success: ok,
+                                        message: `(xoá) — ${message}`
+                                    });
+                                    totalOldDeleted += rulesetsDeleted;
+                                    totalOldPageRulesDeleted += pageRulesDeleted;
+                                    if (ok) {
+                                        successCount++;
+                                        this.log(`🗑️ ${this.escapeHtml(domain)} → ${this.escapeHtml(message)}`, 'success');
+                                        (response.deleted_rules || []).forEach(rule => {
+                                            this.log(`   🗑️ Redirect Rule: ${this.escapeHtml(rule.description || rule.expression || rule.id)}`, 'info');
+                                        });
+                                        (response.skipped_rules || []).forEach(rule => {
+                                            this.log(`   ⚠️ Giữ lại rule dùng chung với host khác (${this.escapeHtml((rule.other_hosts || []).join(', '))}): ${this.escapeHtml(rule.description || rule.expression || rule.id)}`, 'warning');
+                                        });
+                                        (response.deleted_page_rules || []).forEach(rule => {
+                                            const pattern = rule.targets?.[0]?.constraint?.value || rule.id;
+                                            this.log(`   🗑️ Page Rule: ${this.escapeHtml(pattern)}`, 'info');
+                                        });
+                                        if (rulesetsDeleted + pageRulesDeleted === 0) {
+                                            this.log('   ℹ️ Không có rule chuyển hướng nào để xoá', 'info');
+                                        }
+                                        if (response.cache_purge?.success) {
+                                            this.log(`   🧹 Purge Cache thành công cho ${this.escapeHtml(domain)}`, 'success');
+                                        } else if (response.cache_purge) {
+                                            this.log(`   ⚠️ Purge Cache thất bại: ${this.escapeHtml(response.cache_purge.message)}`, 'warning');
+                                        }
+                                    } else {
+                                        failedCount++;
+                                        failedDomains.push({ domain, target: '(xoá)', error: message });
+                                        this.log(`❌ ${this.escapeHtml(domain)} → Lỗi xoá: ${this.escapeHtml(message)}`, 'error');
+                                    }
+                                } catch (domainError) {
+                                    failedCount++;
+                                    failedDomains.push({ domain, target: '(xoá)', error: domainError.message });
+                                    processedDomains.push({
+                                        domain,
+                                        zone_id: 'N/A',
+                                        old_rulesets_deleted: 0,
+                                        old_page_rules_deleted: 0,
+                                        new_ruleset_created: 'Không',
+                                        success: false,
+                                        message: `(xoá) — ${domainError.message}`
+                                    });
+                                    this.log(`❌ ${this.escapeHtml(domain)} → Lỗi kết nối: ${this.escapeHtml(domainError.message)}`, 'error');
+                                }
+                                processedCount++;
+                                this.updateProgress(processedCount, totalDomains, successCount, failedCount);
+                                continue;
+                            }
 
                             try {
                                 const requestData = { target_url: batch.target };

@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/SshAuthPause.php';
 /**
  * wp_vps_wordpress_installer.php
  * Web UI to trigger WordPress auto-install script on selected VPS via SSH.
@@ -1343,11 +1344,11 @@ function checkDomainExistsInAaPanelDb(array $vps, string $domain): array
         $ssh = new SSH2((string) $vps['ip'], SSH_PORT, SSH_CONNECT_TIMEOUT);
         $ssh->setTimeout(SSH_COMMAND_TIMEOUT);
 
-        if (!$ssh->login((string) $vps['username'], (string) $vps['password'])) {
+        if (!\SshAuthPause::login($ssh, (string) $vps['username'], (string) $vps['password'], 'wp_vps_wordpress_installer')) {
             return [
                 'ok' => false,
                 'exists' => false,
-                'error' => 'SSH login failed while checking aaPanel database',
+                'error' => \SshAuthPause::failureMessage('SSH login failed while checking aaPanel database'),
             ];
         }
 
@@ -1453,11 +1454,11 @@ function runRemoteInstall(array $vps, string $domain): array
         $ssh = new SSH2($vps['ip'], SSH_PORT, SSH_CONNECT_TIMEOUT);
         $ssh->setTimeout(SSH_COMMAND_TIMEOUT);
 
-        if (!$ssh->login($vps['username'], $vps['password'])) {
+        if (!\SshAuthPause::login($ssh, $vps['username'], $vps['password'], 'wp_vps_wordpress_installer')) {
             return [
                 'success' => false,
                 'status' => null,
-                'log' => 'SSH login failed',
+                'log' => \SshAuthPause::failureMessage('SSH login failed'),
                 'parsed' => [],
             ];
         }

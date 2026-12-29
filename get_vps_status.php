@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/SshAuthPause.php';
 error_reporting(0);
 ini_set('display_errors', 0);
 
@@ -68,11 +69,11 @@ $oldStatus = isset($oldCache['status']) ? $oldCache['status'] : '';$oldCpu = iss
 
 $ssh = new SSH2($ip,$port, 5);
 
-if (!$ssh->login($username,$password)) {
+if (!\SshAuthPause::login($ssh, $username,$password, 'get_vps_status')) {
     $cacheList[$index] = [
         'ip' => $ip,
         'status' => 'offline',
-        'error' => 'SSH Authentication Failed',
+        'error' => \SshAuthPause::failureMessage('SSH Authentication Failed'),
         'last_update' => time()
     ];
     file_put_contents($cacheFile, json_encode($cacheList, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));

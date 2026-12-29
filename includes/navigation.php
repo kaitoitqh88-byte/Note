@@ -51,6 +51,8 @@ $toolsItems = [
     'divider',
     ['url' => $urlPrefix . 'vps_login_checker.php', 'label' => 'VPS Login Checker', 'icon' => 'fas fa-server'],
     ['url' => $urlPrefix . 'vps_manager.php', 'label' => 'VPS Manager', 'icon' => 'fas fa-list-alt'],
+    ['url' => $urlPrefix . 'site_clone_301.php', 'label' => 'Clone site + chuyển 301', 'icon' => 'fas fa-clone'],
+    ['url' => $urlPrefix . 'site_create.php', 'label' => 'Tạo website mới', 'icon' => 'fas fa-square-plus'],
     // ['url' => $urlPrefix . 'aapanel_account_checker.php', 'label' => 'aaPanel Account Checker', 'icon' => 'fas fa-user-check'],
     // ['url' => $urlPrefix . 'aapanel_api_config.php', 'label' => 'aaPanel API Config', 'icon' => 'fas fa-key'],
     ['url' => $urlPrefix . 'index.php?action=api-stats', 'label' => 'API Statistics', 'icon' => 'fas fa-chart-line'],

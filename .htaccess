@@ -1,0 +1,21 @@
+# Chặn tải trực tiếp các file chứa bí mật / dữ liệu nội bộ qua web.
+# PHP vẫn đọc được các file này bình thường trên server.
+
+# File/thư mục ẩn: .env, .git, .gitignore...
+<FilesMatch "^\.">
+    Require all denied
+</FilesMatch>
+RedirectMatch 404 /\.git(/|$)
+
+# Thông tin đăng nhập VPS, aaPanel, Cloudflare, Google, Telegram
+<FilesMatch "^(vps\.json|vps\.txt|vps_info\.json|credentials\.json|google-drive-token\.json|token\.txt|taikhoan_vps\.txt|aapanel\.txt|aapanel_config\.json|aapanel_api_config\.php\.bak|redirect_config\.json|_vps_update_input\.txt|aapanel_service_status\.json|composer\.(json|lock))$">
+    Require all denied
+</FilesMatch>
+
+# Log, file nén, test có token
+<FilesMatch "\.(log|rar|zip|sql|bak|lock)$">
+    Require all denied
+</FilesMatch>
+<Files "test_telegram.php">
+    Require all denied
+</Files>

@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+require_once __DIR__ . '/SshAuthPause.php';
 
 require_once __DIR__ . '/vendor/autoload.php';
 
@@ -329,8 +330,8 @@ final class Auto301WordPressController
     {
         $this->ssh = new SSH2((string) $this->vps['ip'], (int) ($this->vps['ssh_port'] ?? 22), 15);
         $this->ssh->setTimeout(1200);
-        if (!$this->ssh->login((string) $this->vps['username'], (string) $this->vps['password'])) {
-            throw new RuntimeException('SSH authentication failed for the selected VPS profile.');
+        if (!\SshAuthPause::login($this->ssh, (string) $this->vps['username'], (string) $this->vps['password'], 'Auto301WordPressController')) {
+            throw new RuntimeException(\SshAuthPause::failureMessage('SSH authentication failed for the selected VPS profile.'));
         }
     }
 

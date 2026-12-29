@@ -1,4 +1,5 @@
 s<?php
+require_once __DIR__ . '/SshAuthPause.php';
 // Chỉ cho phép chạy từ dòng lệnh (CLI) hoặc Cronjob để bảo mật
 if (php_sapi_name() !== 'cli') {
     die("Chỉ cho phép chạy qua dòng lệnh CLI!");
@@ -56,11 +57,11 @@ foreach ($vpsList as $index =>$vps) {
 
     $ssh = new SSH2($ip,$port, 5);
 
-    if (!$ssh->login($username,$password)) {
+    if (!\SshAuthPause::login($ssh, $username,$password, 'monitor')) {
         $cacheList[$index] = [
             'ip' => $ip,
             'status' => 'offline',
-            'error' => 'SSH Authentication Failed',
+            'error' => \SshAuthPause::failureMessage('SSH Authentication Failed'),
             'last_update' => time()
         ];
         

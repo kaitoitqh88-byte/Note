@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+require_once __DIR__ . '/SshAuthPause.php';
+
 function readServiceMonitorJson(string $file): array
 {
     if (!is_file($file) || !is_readable($file)) {
@@ -37,6 +39,10 @@ function renderServiceStatus(string $status): string
 $vpsList = readServiceMonitorJson(__DIR__ . '/vps.json');
 $cache = readServiceMonitorJson(__DIR__ . '/aapanel_service_status.json');
 $cachedServers = is_array($cache['servers'] ?? null) ? $cache['servers'] : [];
+$sshLoginMarks = SshAuthPause::activeMarks();
+uasort($sshLoginMarks, static function (array $a, array $b): int {
+    return $b['failed_at'] <=> $a['failed_at'];
+});
 $checkedAt = isset($cache['checked_at']) ? (int) $cache['checked_at'] : 0;
 $isStale = $checkedAt === 0 || time() - $checkedAt > 360;
 $isWindows = PHP_OS_FAMILY === 'Windows';
@@ -107,12 +113,17 @@ include __DIR__ . '/includes/main_navigation.php';
                     $ip = (string) ($vps['ip'] ?? $server['ip'] ?? '');
                     $name = (string) ($vps['name'] ?? $server['name'] ?? sprintf('VPS %d', (int) $index + 1));
                     $sshStatus = (string) ($server['ssh_status'] ?? 'pending');
-                    $sshLabel = $sshStatus === 'online'
-                        ? 'Đã kết nối'
-                        : ($sshStatus === 'invalid_config' ? 'Thiếu cấu hình' : ($sshStatus === 'offline' ? 'Mất kết nối' : 'Chưa chạy'));
+                    $sshLabels = [
+                        'online' => 'Đã kết nối',
+                        'invalid_config' => 'Thiếu cấu hình',
+                        'offline' => 'Mất kết nối',
+                        'auth_failed' => 'Sai mật khẩu',
+                        'auth_paused' => 'Tạm dừng (sai mật khẩu)',
+                    ];
+                    $sshLabel = $sshLabels[$sshStatus] ?? 'Chưa chạy';
                     $sshClass = $sshStatus === 'online'
                         ? 'connection-online'
-                        : (in_array($sshStatus, ['offline', 'invalid_config'], true) ? 'connection-offline' : '');
+                        : (in_array($sshStatus, ['offline', 'invalid_config', 'auth_failed', 'auth_paused'], true) ? 'connection-offline' : '');
                     ?>
                     <tr>
                         <td><strong><?= escapeServiceMonitorHtml($name) ?></strong><br><small><?= escapeServiceMonitorHtml($ip) ?></small></td>
@@ -128,6 +139,39 @@ include __DIR__ . '/includes/main_navigation.php';
                                 &mdash;
                             <?php endif; ?>
                         </td>
+                    </tr>
+                <?php endforeach; ?>
+                </tbody>
+            </table>
+        <?php endif; ?>
+
+        <h2 style="margin-top: 28px">VPS bị đánh dấu lỗi đăng nhập SSH</h2>
+        <p>Mọi công cụ trong dự án đánh dấu VPS khi đăng nhập SSH sai tài khoản/mật khẩu, rồi tạm không thử lại để fail2ban trên VPS
+            không chặn IP máy này. Sửa mật khẩu trong <code>vps.json</code> thì công cụ thử lại ngay; nếu không, dấu tự hết hạn
+            sau <?= (int) round(SshAuthPause::pauseSeconds() / 3600) ?> giờ (<code>SSH_LOGIN_FAIL_PAUSE_HOURS</code> trong <code>.env</code>).</p>
+        <?php if ($sshLoginMarks === []): ?>
+            <p>Không có VPS nào đang bị đánh dấu.</p>
+        <?php else: ?>
+            <table class="service-monitor-table">
+                <thead>
+                <tr>
+                    <th>VPS</th>
+                    <th>Tài khoản</th>
+                    <th>Công cụ phát hiện</th>
+                    <th>Số lần sai</th>
+                    <th>Lần sai gần nhất</th>
+                    <th>Tạm dừng tới</th>
+                </tr>
+                </thead>
+                <tbody>
+                <?php foreach ($sshLoginMarks as $mark): ?>
+                    <tr>
+                        <td><strong><?= escapeServiceMonitorHtml($mark['host']) ?></strong><?= $mark['port'] !== 22 ? ':' . (int) $mark['port'] : '' ?></td>
+                        <td><?= escapeServiceMonitorHtml($mark['username']) ?></td>
+                        <td><?= escapeServiceMonitorHtml($mark['source'] !== '' ? $mark['source'] : '—') ?></td>
+                        <td><?= (int) $mark['count'] ?></td>
+                        <td><?= escapeServiceMonitorHtml(date('d/m/Y H:i', $mark['failed_at'])) ?></td>
+                        <td><span class="status-badge status-inactive"><?= escapeServiceMonitorHtml(date('d/m/Y H:i', $mark['until'])) ?></span></td>
                     </tr>
                 <?php endforeach; ?>
                 </tbody>

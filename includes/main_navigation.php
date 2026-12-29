@@ -137,6 +137,8 @@ if (!function_exists('isActiveMainPage')) {
         }
     }
 </style>
+<!-- Nút mở menu khi màn hình hẹp -->
+<button type="button" class="sidebar-open-button" id="sidebarOpenButton" aria-controls="sidebarNav" aria-expanded="false">☰ Menu</button>
 <!-- Matrix Sidebar Navigation -->
 <nav class="sidebar-nav" id="sidebarNav">
     <div class="sidebar-header">
@@ -147,8 +149,8 @@ if (!function_exists('isActiveMainPage')) {
     <div class="sidebar-content">
         <ul class="sidebar-menu">
             <li class="menu-item has-submenu" id="pinnedFunctionsMenu" style="display: none;">
-                <a class="menu-link submenu-toggle" href="#" data-bs-toggle="collapse"
-                    data-bs-target="#pinnedFunctionsSubmenu" aria-expanded="true">
+                <a class="menu-link submenu-toggle" href="#"
+                    data-submenu="#pinnedFunctionsSubmenu" aria-expanded="true">
                     <span class="menu-text"><i class="fas fa-star me-2" aria-hidden="true"></i>Menu đã ghim</span>
                     <span class="submenu-arrow">▲</span>
                 </a>
@@ -175,11 +177,11 @@ if (!function_exists('isActiveMainPage')) {
             
             <!-- Server Management Menu (main) -->
             <li class="menu-item has-submenu">
-                <a class="menu-link submenu-toggle" href="#" data-bs-toggle="collapse" data-bs-target="#serverSubmenu" aria-expanded="false">
+                <a class="menu-link submenu-toggle" href="#" data-submenu="#serverSubmenu" aria-expanded="true">
                     <span class="menu-text"><b>4.</b> Server Management</span>
-                    <span class="submenu-arrow">▼</span>
+                    <span class="submenu-arrow">▲</span>
                 </a>
-                <div class="collapse submenu" id="serverSubmenu">
+                <div class="collapse submenu show" id="serverSubmenu">
                     <ul class="submenu-list">
                         <li class="submenu-item">
                             <a class="submenu-link" href="<?= $urlPrefix ?>vps_manager.php"><b>4.1</b> VPS Manager</a>
@@ -195,6 +197,33 @@ if (!function_exists('isActiveMainPage')) {
                         </li>
                         <li class="submenu-item">
                             <a class="submenu-link <?= isActiveMainPage('site_attack_blocker', $currentPage) ? 'active' : '' ?>" href="<?= $urlPrefix ?>site_attack_blocker.php"><b>4.13</b> Chặn tấn công Website</a>
+                        </li>
+                        <li class="submenu-item">
+                            <a class="submenu-link <?= isActiveMainPage('wp_toolkit_migrator', $currentPage) ? 'active' : '' ?>" href="<?= $urlPrefix ?>wp_toolkit_migrator.php"><b>4.14</b> Chuyển site sang WP Toolkit</a>
+                        </li>
+                        <li class="submenu-item">
+                            <a class="submenu-link <?= isActiveMainPage('cpu_doctor', $currentPage) ? 'active' : '' ?>" href="<?= $urlPrefix ?>cpu_doctor.php"><b>4.15</b> Kiểm tra CPU cao</a>
+                        </li>
+                        <li class="submenu-item">
+                            <a class="submenu-link <?= isActiveMainPage('webshell_scanner', $currentPage) ? 'active' : '' ?>" href="<?= $urlPrefix ?>webshell_scanner.php"><b>4.16</b> Quét webshell</a>
+                        </li>
+                        <li class="submenu-item">
+                            <a class="submenu-link <?= isActiveMainPage('site_decommission', $currentPage) ? 'active' : '' ?>" href="<?= $urlPrefix ?>site_decommission.php"><b>4.17</b> Gỡ website (301, source, DNS)</a>
+                        </li>
+                        <li class="submenu-item">
+                            <a class="submenu-link <?= isActiveMainPage('redirect_marker', $currentPage) ? 'active' : '' ?>" href="<?= $urlPrefix ?>redirect_marker.php"><b>4.18</b> Đánh dấu site 301 (aaPanel)</a>
+                        </li>
+                        <li class="submenu-item">
+                            <a class="submenu-link <?= isActiveMainPage('site_registrar', $currentPage) ? 'active' : '' ?>" href="<?= $urlPrefix ?>site_registrar.php"><b>4.19</b> Khôi phục site vào aaPanel</a>
+                        </li>
+                        <li class="submenu-item">
+                            <a class="submenu-link <?= isActiveMainPage('site_monitor', $currentPage) ? 'active' : '' ?>" href="<?= $urlPrefix ?>site_monitor.php"><b>4.20</b> Theo dõi trạng thái website</a>
+                        </li>
+                        <li class="submenu-item">
+                            <a class="submenu-link <?= isActiveMainPage('site_clone_301', $currentPage) ? 'active' : '' ?>" href="<?= $urlPrefix ?>site_clone_301.php"><b>4.21</b> Clone site + chuyển 301</a>
+                        </li>
+                        <li class="submenu-item">
+                            <a class="submenu-link <?= isActiveMainPage('site_create', $currentPage) ? 'active' : '' ?>" href="<?= $urlPrefix ?>site_create.php"><b>4.22</b> Tạo website mới</a>
                         </li>
                         <li class="submenu-item">
                             <a class="submenu-link <?= isActiveMainPage('runterminal', $currentPage) ? 'active' : '' ?>" href="<?= $urlPrefix ?>IDNPunycodeConverter/runterminal.php"><b>4.2</b> SSH Multi Terminal</a>
@@ -225,14 +254,20 @@ if (!function_exists('isActiveMainPage')) {
             </li>
             <!-- Cache & Redirect Menu (main) -->
             <li class="menu-item has-submenu">
-                <a class="menu-link submenu-toggle" href="#" data-bs-toggle="collapse" data-bs-target="#cacheSubmenu" aria-expanded="false">
+                <a class="menu-link submenu-toggle" href="#" data-submenu="#cacheSubmenu" aria-expanded="true">
                     <span class="menu-text"><b>5.</b> Cache & Redirect</span>
-                    <span class="submenu-arrow">▼</span>
+                    <span class="submenu-arrow">▲</span>
                 </a>
-                <div class="collapse submenu" id="cacheSubmenu">
+                <div class="collapse submenu show" id="cacheSubmenu">
                     <ul class="submenu-list">
                         <li class="submenu-item">
                             <a class="submenu-link" href="<?= $urlPrefix ?>cache_manager.php"><b>5.1</b> Cache Manager</a>
+                        </li>
+                        <li class="submenu-item">
+                            <a class="submenu-link <?= isActiveMainPage('cache_purge', $currentPage) ? 'active' : '' ?>" href="<?= $urlPrefix ?>cache_purge.php"><b>5.4</b> Xóa cache VPS + Cloudflare</a>
+                        </li>
+                        <li class="submenu-item">
+                            <a class="submenu-link <?= isActiveMainPage('mime_config', $currentPage) ? 'active' : '' ?>" href="<?= $urlPrefix ?>mime_config.php"><b>5.5</b> Cấu hình Content-Type (aaPanel)</a>
                         </li>
                         <li class="submenu-item">
                             <a class="submenu-link" href="<?= $urlPrefix ?>cache_ttl_bulk_update.php"><b>5.2</b> Cache TTL Bulk Update</a>
@@ -245,11 +280,11 @@ if (!function_exists('isActiveMainPage')) {
             </li>
             <!-- DNS & Domain Tools Menu (main) -->
             <li class="menu-item has-submenu">
-                <a class="menu-link submenu-toggle" href="#" data-bs-toggle="collapse" data-bs-target="#dnsSubmenu" aria-expanded="false">
+                <a class="menu-link submenu-toggle" href="#" data-submenu="#dnsSubmenu" aria-expanded="true">
                     <span class="menu-text"><b>6.</b> DNS & Domain Tools</span>
-                    <span class="submenu-arrow">▼</span>
+                    <span class="submenu-arrow">▲</span>
                 </a>
-                <div class="collapse submenu" id="dnsSubmenu">
+                <div class="collapse submenu show" id="dnsSubmenu">
                     <ul class="submenu-list">
                         <li class="submenu-item">
                             <a class="submenu-link <?= isActiveMainPage('add_domain_cf', $currentPage) ? 'active' : '' ?>" href="<?= $urlPrefix ?>add_domain_cf.php"><b>6.1</b> Thêm Domain vào CF</a>
@@ -278,6 +313,9 @@ if (!function_exists('isActiveMainPage')) {
                         <li class="submenu-item">
                             <a class="submenu-link <?= (isActiveMainPage('delete-dns', $currentPage) || isActiveMainPage('DeleteDNS', $currentPage)) ? 'active' : '' ?>" href="<?= $urlPrefix ?>DeleteDNS.php"><b>6.9</b> Delete DNS Records</a>
                         </li>
+                        <li class="submenu-item">
+                            <a class="submenu-link <?= isActiveMainPage('gsc_index', $currentPage) ? 'active' : '' ?>" href="<?= $urlPrefix ?>gsc_index.php"><b>6.10</b> Gửi lập chỉ mục Google (GSC)</a>
+                        </li>
                     </ul>
                 </div>
             </li>
@@ -302,7 +340,10 @@ if (!function_exists('isActiveMainPage')) {
 <script>
 document.addEventListener('DOMContentLoaded', function() {
     const sidebarNav = document.getElementById('sidebarNav');
-    const sidebarToggle = document.getElementById('sidebarToggle');
+    // Trang có nút mở menu riêng (#sidebarToggle) thì dùng nút đó, không hiện hai nút.
+    const ownToggle = document.getElementById('sidebarToggle');
+    const sidebarToggle = ownToggle || document.getElementById('sidebarOpenButton');
+    if (ownToggle) document.getElementById('sidebarOpenButton').remove();
     const sidebarOverlay = document.getElementById('sidebarOverlay');
     const mainWrapper = document.getElementById('mainWrapper') || document.body;
 
@@ -311,7 +352,7 @@ document.addEventListener('DOMContentLoaded', function() {
         sidebarNav.classList.toggle('active');
         sidebarOverlay.classList.toggle('active');
         mainWrapper.classList.toggle('sidebar-open');
-        sidebarToggle.setAttribute('aria-expanded', String(sidebarNav.classList.contains('active')));
+        if (sidebarToggle) sidebarToggle.setAttribute('aria-expanded', String(sidebarNav.classList.contains('active')));
     }
 
     // Close sidebar function
@@ -336,16 +377,32 @@ document.addEventListener('DOMContentLoaded', function() {
             }
 
             const defaultsVersionKey = 'homepagePinnedMenuDefaultsVersion';
-            if (window.localStorage.getItem(defaultsVersionKey) !== '1') {
-                if (!favorites.some(favorite => favorite && favorite.href === '/mini-wp-toolkit/index.php')) {
+            const defaultsVersion = Number(window.localStorage.getItem(defaultsVersionKey)) || 0;
+            // Mỗi mục mặc định chỉ được ghim một lần, nên người dùng bỏ ghim thì không tự ghim lại.
+            if (defaultsVersion < 3) {
+                if (defaultsVersion < 1 && !favorites.some(favorite => favorite && favorite.href === '/mini-wp-toolkit/index.php')) {
                     favorites.unshift({
                         href: '/mini-wp-toolkit/index.php',
                         title: '4.9 Mini WP Toolkit',
                         icon: 'fas fa-window-maximize'
                     });
                 }
+                if (defaultsVersion < 2 && !favorites.some(favorite => favorite && favorite.href === '/site_clone_301.php')) {
+                    favorites.unshift({
+                        href: '/site_clone_301.php',
+                        title: '4.21 Clone site + chuyển 301',
+                        icon: 'fas fa-clone'
+                    });
+                }
+                if (!favorites.some(favorite => favorite && favorite.href === '/site_create.php')) {
+                    favorites.unshift({
+                        href: '/site_create.php',
+                        title: '4.22 Tạo website mới',
+                        icon: 'fas fa-square-plus'
+                    });
+                }
                 window.localStorage.setItem('homepageFavoriteFunctions', JSON.stringify(favorites));
-                window.localStorage.setItem(defaultsVersionKey, '1');
+                window.localStorage.setItem(defaultsVersionKey, '3');
             }
 
             const seenHrefs = new Set();
@@ -474,19 +531,20 @@ document.addEventListener('DOMContentLoaded', function() {
         toggle.addEventListener('click', function(e) {
             e.preventDefault();
             
-            const targetId = this.getAttribute('data-bs-target');
+            const targetId = this.getAttribute('data-submenu');
             const submenu = document.querySelector(targetId);
             const arrow = this.querySelector('.submenu-arrow');
             
             if (submenu) {
-                submenu.classList.toggle('show');
-                arrow.innerHTML = submenu.classList.contains('show') ? '▲' : '▼';
+                const open = submenu.classList.toggle('show');
+                arrow.textContent = open ? '▲' : '▼';
+                this.setAttribute('aria-expanded', String(open));
             }
         });
     });
 
     // Auto-close sidebar on mobile when clicking menu items
-    const menuLinks = document.querySelectorAll('.sidebar-nav .menu-link, .sidebar-nav .submenu-link');
+    const menuLinks = document.querySelectorAll('.sidebar-nav .menu-link:not(.submenu-toggle), .sidebar-nav .submenu-link');
     menuLinks.forEach(link => {
         link.addEventListener('click', function() {
             if (window.innerWidth <= 768) {
@@ -641,6 +699,24 @@ if (functionSearchInput) {
     border: 1px solid #00ff00;
     filter: none;
 }
+.sidebar-nav .submenu:not(.show) {
+    display: none;
+}
+.sidebar-open-button {
+    display: none;
+    position: fixed;
+    left: 12px;
+    bottom: 12px;
+    z-index: 999;
+    padding: 10px 16px;
+    font-size: 16px;
+    font-weight: 700;
+    color: #00ff00;
+    background: #101010;
+    border: 2px solid #00ff00;
+    border-radius: 8px;
+    cursor: pointer;
+}
 .sidebar-overlay {
     display: none;
     position: fixed;
@@ -663,7 +739,10 @@ if (functionSearchInput) {
 body.sidebar-open {
     overflow: hidden;
 }
-@media (max-width: 900px) {
+@media (max-width: 991px) {
+    .sidebar-open-button {
+        display: block;
+    }
     .sidebar-nav {
         left: -240px;
         width: 220px;

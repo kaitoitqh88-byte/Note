@@ -1,10 +1,12 @@
 <?php
 
 declare(strict_types=1);
+require_once __DIR__ . '/SshAuthPause.php';
 
 use phpseclib3\Net\SSH2;
 
 require_once __DIR__ . '/VpsCronManager.php';
+require_once __DIR__ . '/includes/tool_env.php';
 
 $autoloadFile = __DIR__ . '/vendor/autoload.php';
 $sshLibraryAvailable = is_file($autoloadFile);
@@ -29,10 +31,7 @@ if (empty($_SESSION['vps_cron_csrf'])) {
     $_SESSION['vps_cron_csrf'] = bin2hex(random_bytes(32));
 }
 
-$toolPassword = getenv('VPS_DNS_TOOL_PASSWORD');
-if (!is_string($toolPassword) || $toolPassword === '') {
-    $toolPassword = (string) ($_SERVER['VPS_DNS_TOOL_PASSWORD'] ?? $_ENV['VPS_DNS_TOOL_PASSWORD'] ?? '');
-}
+$toolPassword = toolEnv('VPS_DNS_TOOL_PASSWORD');
 $passwordConfigured = strlen($toolPassword) >= 16;
 $authenticated = !empty($_SESSION['vps_cron_authenticated'])
     && (int) ($_SESSION['vps_cron_authenticated_at'] ?? 0) > time() - 3600;
@@ -91,8 +90,8 @@ function cronManagerConnect(array $vps): SSH2
 
     $ssh = new SSH2($host, $port, 10);
     $ssh->setTimeout(15);
-    if (!$ssh->login($username, $password)) {
-        throw new RuntimeException('Đăng nhập SSH thất bại với VPS đã chọn.');
+    if (!\SshAuthPause::login($ssh, $username, $password, 'cron_manager')) {
+        throw new RuntimeException(\SshAuthPause::failureMessage('Đăng nhập SSH thất bại với VPS đã chọn.'));
     }
 
     return $ssh;
@@ -215,6 +214,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         } elseif (!in_array($action, ['load', 'delete_selected', 'delete_all'], true)) {
             $error = 'Thao tác không hợp lệ.';
         } else {
+            // Nhả khóa session trước khi chạy lâu, nếu không các trang khác dùng chung session sẽ chờ ở session_start().
+            session_write_close();
             try {
                 set_time_limit(60);
                 $ssh = cronManagerConnect($vpsList[(int) $selectedVpsId]);

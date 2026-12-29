@@ -13,6 +13,8 @@ declare(strict_types=1);
  *  - site-blocker/<site>.list: danh sách IP/CIDR bị chặn của site.
  *  - site-blocker/<site>.server.conf: được include vào server block của site; trả 403 cho IP bị chặn
  *    và ghi thêm log có IP thật vào /www/wwwlogs/site-blocker/<site>.log.
+ *  - Chế độ tự động: cron mỗi phút chạy site_blocker_agent.py ngay trên VPS, đọc <site>.auto.json để chặn IP
+ *    vượt ngưỡng và gỡ các mục hết hạn. Mục tạm thời có ghi chú bắt đầu bằng "exp=<epoch>".
  *
  * Lớp này chỉ chứa logic thuần (phân tích log, sinh cấu hình, sinh script áp dụng) để kiểm thử được.
  */
@@ -24,6 +26,11 @@ final class SiteAttackBlocker
     public const CORE_CONF = '/www/server/panel/vhost/nginx/0.site-blocker-core.conf';
     public const LOGROTATE_CONF = '/etc/logrotate.d/site-blocker';
     public const HOOK_MARK = '# site-blocker-hook';
+    public const AGENT_FILE = '/usr/local/lib/site-blocker/agent.py';
+    public const AGENT_CONFIG = self::DATA_DIR . '/agent.json';
+    public const AGENT_CRON = '/etc/cron.d/site-blocker';
+    public const AUTO_LOG = self::LOG_DIR . '/_auto.log';
+    public const LOCK_FILE = '/run/site-blocker.lock';
 
     public const CLOUDFLARE_RANGES = [
         '173.245.48.0/20', '103.21.244.0/22', '103.22.200.0/22', '103.31.4.0/22', '141.101.64.0/18',
@@ -40,7 +47,18 @@ final class SiteAttackBlocker
         'not_found' => 200,
     ];
 
+    /** Cấu hình tự động mặc định; ngưỡng tính trong `window_minutes` phút gần nhất, 0 = tắt tiêu chí đó. */
+    public const DEFAULT_AUTO_CONFIG = [
+        'enabled' => false,
+        'block_minutes' => 60,
+        'window_minutes' => 10,
+        'thresholds' => self::DEFAULT_THRESHOLDS,
+        'whitelist' => [],
+    ];
+
     private const BRUTE_PATH = '#^/+(?:[^?\s]*/)?(?:wp-login|xmlrpc)\.php(?:\?|$)#i';
+    /** File tĩnh; giữ giống STATIC_RE trong site_blocker_agent.py và awk trong buildOverviewScript(). */
+    private const STATIC_PATH = '#^(?![^?]*\.php)[^?]*\.(?:css|js|mjs|map|png|jpe?g|gif|webp|avif|svg|ico|bmp|woff2?|ttf|otf|eot|mp4|webm|mp3)(?:\?|$)#i';
     private const SCAN_PATH = '#(?:/\.git/|wp-konfig|(?:\.sql(?:\.gz|\.zip)?|\.env|wp-config\.php[^/?\s]+|\.bak|\.backup|phpinfo\.php)(?:\?|$|/))#i';
 
     public static function isValidSiteName(string $site): bool
@@ -63,7 +81,7 @@ final class SiteAttackBlocker
         return 'sb_block_' . substr(sha1(strtolower($site)), 0, 12);
     }
 
-    /** @return array{list:string,server:string,http:string,vhost:string,realip_log:string,access_log:string} */
+    /** @return array{list:string,server:string,http:string,vhost:string,realip_log:string,access_log:string,auto:string,state:string} */
     public static function sitePaths(string $site): array
     {
         self::assertSiteName($site);
@@ -76,6 +94,8 @@ final class SiteAttackBlocker
             'vhost' => self::VHOST_DIR . '/' . $site . '.conf',
             'realip_log' => self::LOG_DIR . '/' . $site . '.log',
             'access_log' => '/www/wwwlogs/' . $site . '.log',
+            'auto' => self::DATA_DIR . '/' . $site . '.auto.json',
+            'state' => self::DATA_DIR . '/' . $site . '.state.json',
         ];
     }
 
@@ -113,6 +133,14 @@ final class SiteAttackBlocker
     public static function isSensitiveScan(string $path): bool
     {
         return preg_match(self::SCAN_PATH, $path) === 1;
+    }
+
+    /** File tĩnh tải thành công, không tính vào số request/phút: mở một trang nhiều ảnh dễ vượt ngưỡng flood. */
+    public static function isStaticHit(string $method, string $path, int $status): bool
+    {
+        return in_array($method, ['GET', 'HEAD'], true)
+            && in_array($status, [200, 206, 304], true)
+            && preg_match(self::STATIC_PATH, $path) === 1;
     }
 
     /**
@@ -178,10 +206,12 @@ final class SiteAttackBlocker
             if (isset($stats['uas'][$entry['ua']]) || count($stats['uas']) < 10) {
                 $stats['uas'][$entry['ua']] = ($stats['uas'][$entry['ua']] ?? 0) + 1;
             }
-            $minuteKey = $ip . '|' . $entry['minute'];
-            $minutes[$minuteKey] = ($minutes[$minuteKey] ?? 0) + 1;
-            if ($minutes[$minuteKey] > $stats['peak_per_minute']) {
-                $stats['peak_per_minute'] = $minutes[$minuteKey];
+            if (!self::isStaticHit($entry['method'], $entry['path'], $entry['status'])) {
+                $minuteKey = $ip . '|' . $entry['minute'];
+                $minutes[$minuteKey] = ($minutes[$minuteKey] ?? 0) + 1;
+                if ($minutes[$minuteKey] > $stats['peak_per_minute']) {
+                    $stats['peak_per_minute'] = $minutes[$minuteKey];
+                }
             }
             unset($stats);
         }
@@ -486,7 +516,9 @@ final class SiteAttackBlocker
             'NGX=/www/server/nginx/sbin/nginx; [ -x "$NGX" ] || NGX=$(command -v nginx)',
             '[ -n "$NGX" ] || { echo "__SB_FAIL__ khong tim thay nginx"; exit 1; }',
             'B=$(mktemp -d /tmp/site-blocker-bak.XXXXXX) || exit 1',
-            'mkdir -p ' . $q(self::DATA_DIR) . ' ' . $q(self::LOG_DIR),
+            // Dùng chung khóa với tiến trình tự động để hai bên không ghi danh sách chặn cùng lúc.
+            'if command -v flock >/dev/null; then exec 9>' . self::LOCK_FILE . '; flock -w 60 9 || { echo "__SB_FAIL__ tien trinh tu dong dang chay, hay thu lai"; rm -rf "$B"; exit 1; }; fi',
+            'mkdir -p ' . $q(self::DATA_DIR) . ' ' . $q(self::LOG_DIR) . ' ' . $q(dirname(self::AGENT_FILE)),
             'restore() {',
         ];
         $index = 0;
@@ -521,26 +553,71 @@ final class SiteAttackBlocker
         return implode("\n", $lines) . "\n";
     }
 
-    /** Script đọc tổng quan mọi website: hook, số IP đang chặn, số request / tấn công trong 2 giờ gần nhất. */
-    public static function buildOverviewScript(int $tailLines = 10000): string
+    /**
+     * Đóng gói script thành các lệnh SSH chạy lần lượt; output của script nằm ở lệnh cuối cùng.
+     *
+     * Không dùng escapeshellarg(): trên Windows hàm này giới hạn 8192 byte. Linux cũng chỉ nhận tối đa 128 KB
+     * cho một tham số (sshd chạy `bash -c <lệnh>`), nên script dài được gửi thành nhiều phần vào file tạm.
+     *
+     * @return string[]
+     */
+    public static function buildRunCommands(string $script, int $chunkSize = 90000): array
     {
+        $encoded = base64_encode($script);
+        if (strlen($encoded) <= $chunkSize) {
+            return ["printf %s '" . $encoded . "' | base64 -d | bash"];
+        }
+
+        $file = '/tmp/site-blocker-run.' . bin2hex(random_bytes(16));
+        $commands = [];
+        foreach (str_split($encoded, $chunkSize) as $index => $chunk) {
+            $commands[] = 'umask 077; printf %s \'' . $chunk . '\' ' . ($index === 0 ? '>' : '>>') . ' ' . $file;
+        }
+        // Chỉ chạy khi nhận đủ dữ liệu, tránh thực thi một script bị cụt.
+        $commands[] = 'if [ "$(wc -c < ' . $file . ')" -eq ' . strlen($encoded) . ' ]; then base64 -d < ' . $file
+            . ' | bash; else echo "__SB_FAIL__ script gui len VPS khong du du lieu"; fi; rm -f ' . $file;
+
+        return $commands;
+    }
+
+    /** Website được xem là đang bị tấn công, dùng chung cho trang, lịch sử ưu tiên và tự động chặn. */
+    public static function isAttacked(array $row): bool
+    {
+        return $row['brute'] + $row['scan'] >= 10 || $row['peak'] >= self::DEFAULT_THRESHOLDS['peak_per_minute'];
+    }
+
+    /** Script đọc tổng quan mọi website: hook, số IP đang chặn, số request / tấn công trong 2 giờ gần nhất. */
+    /**
+     * @param string[]|null $only chỉ quét các website này (quét ưu tiên); null = mọi website
+     * @param string[] $skip bỏ qua các website đã quét ở lượt ưu tiên
+     */
+    public static function buildOverviewScript(int $tailLines = 10000, ?array $only = null, array $skip = []): string
+    {
+        array_map([self::class, 'assertSiteName'], array_merge($only ?? [], $skip));
+        $files = $only === null ? '*.conf' : implode(' ', array_map(static fn (string $site): string => $site . '.conf', $only));
         $tailLines = max(1000, min(100000, $tailLines));
 
         return 'export LC_ALL=C' . "\n"
             . 'cd ' . self::VHOST_DIR . ' || exit 1' . "\n"
             . 'H1=$(date +%d/%b/%Y:%H); H2=$(date -d "-1 hour" +%d/%b/%Y:%H)' . "\n"
-            . 'for c in *.conf; do' . "\n"
+            . 'for c in ' . $files . '; do' . "\n"
             . '  s=${c%.conf}; case "$s" in 0.*|0-*) continue;; esac' . "\n"
+            . ($skip === [] ? '' : '  case "$s" in ' . implode('|', $skip) . ') continue;; esac' . "\n")
             . '  grep -q server_name "$c" 2>/dev/null || continue' . "\n"
             . '  h=0; grep -q "' . self::HOOK_MARK . '" "$c" && h=1' . "\n"
             . '  b=0; [ -f "site-blocker/$s.list" ] && b=$(grep -c " 1;" "site-blocker/$s.list")' . "\n"
             . '  L="' . self::LOG_DIR . '/$s.log"; [ -s "$L" ] || L="/www/wwwlogs/$s.log"' . "\n"
-            . '  if [ ! -f "$L" ]; then printf "%s\t%s\t%s\t-\t0\t0\t0\n" "$s" "$h" "$b"; continue; fi' . "\n"
-            . '  tail -n ' . $tailLines . ' "$L" | awk -v s="$s" -v h="$h" -v b="$b" -v l="$L" -v h1="$H1" -v h2="$H2" '
-            . "'BEGIN{t=0;br=0;sc=0} index(\$4,h1)||index(\$4,h2){t++; if(\$6==\"\\\"POST\" && \$7 ~ /(wp-login|xmlrpc)\\.php/)br++; "
+            . '  a=0; grep -q "\"enabled\": *true" "site-blocker/$s.auto.json" 2>/dev/null && a=1' . "\n"
+            . '  if [ ! -f "$L" ]; then printf "%s\t%s\t%s\t-\t0\t0\t0\t%s\t0\n" "$s" "$h" "$b" "$a"; continue; fi' . "\n"
+            . '  tail -n ' . $tailLines . ' "$L" | awk -v s="$s" -v h="$h" -v b="$b" -v l="$L" -v h1="$H1" -v h2="$H2" -v a="$a" '
+            . '\'BEGIN{t=0;br=0;sc=0;pk=0} index($4,h1)||index($4,h2){t++; p=tolower($7); sub(/[?].*/,"",p); '
+            . 'if(!(($6=="\"GET" || $6=="\"HEAD") && $9 ~ /^(200|206|304)$/ && p !~ /[.]php/ && p ~ /[.](css|js|mjs|map|png|jpe?g|gif|webp|avif|svg|ico|bmp|woff2?|ttf|otf|eot|mp4|webm|mp3)$/))'
+            . '{k=$1 substr($4,1,18); if(++m[k]>pk)pk=m[k]} '
+            . 'if($6=="\"POST" && $7 ~ /(wp-login|xmlrpc)\.php/)br++; '
             . "if(\$7 ~ /(\\.sql|\\.env|\\/\\.git\\/|wp-config\\.php[^\\/? ]|wp-konfig|\\.bak|\\.backup|phpinfo\\.php)/)sc++} "
-            . "END{printf \"%s\\t%s\\t%s\\t%s\\t%d\\t%d\\t%d\\n\",s,h,b,l,t,br,sc}'\n"
-            . 'done' . "\n";
+            . "END{printf \"%s\\t%s\\t%s\\t%s\\t%d\\t%d\\t%d\\t%s\\t%d\\n\",s,h,b,l,t,br,sc,a,pk}'\n"
+            . 'done' . "\n"
+            . 'echo __SB_END__' . "\n";
     }
 
     /** Script đọc trạng thái một website: vhost, danh sách chặn, IP cần bảo vệ và phần cuối log. */
@@ -555,20 +632,36 @@ final class SiteAttackBlocker
             . 'echo "__SB_LIST__=$(base64 -w0 ' . $p['list'] . ' 2>/dev/null)"' . "\n"
             . 'echo "__SB_PROTECT__=$(hostname -I 2>/dev/null) $(grep -h "^ignoreip" /etc/fail2ban/jail.local '
             . '/etc/fail2ban/jail.d/*.local /etc/fail2ban/jail.d/*.conf 2>/dev/null | cut -d= -f2- | tr "\n" " ")"' . "\n"
+            . 'echo "__SB_NOW__=$(date +%s)"' . "\n"
+            . 'echo "__SB_CLIENT__=${SSH_CLIENT%% *}"' . "\n"
+            . 'echo "__SB_AUTO__=$(base64 -w0 ' . $p['auto'] . ' 2>/dev/null)"' . "\n"
+            . 'echo "__SB_STATE__=$(base64 -w0 ' . $p['state'] . ' 2>/dev/null)"' . "\n"
+            . 'echo "__SB_HISTORY__=$(tail -n 20000 ' . self::AUTO_LOG . ' 2>/dev/null | awk -F "\t" -v s=' . $site
+            . ' \'$2==s\' | tail -n 50 | base64 -w0)"' . "\n"
+            . 'echo "__SB_AGENTENV__=$(command -v python3 >/dev/null && echo 1 || echo 0)$(pgrep -x "cron|crond" >/dev/null && echo 1 || echo 0)"' . "\n"
             . 'L=' . $p['realip_log'] . '; [ -s "$L" ] || L=' . $p['access_log'] . "\n"
             . 'echo "__SB_SOURCE__=$L"' . "\n"
             . 'echo "__SB_LOG__"' . "\n"
-            . 'tail -n ' . $tailLines . ' "$L" 2>/dev/null' . "\n";
+            // Nén log trước khi gửi: 20.000 dòng khoảng 4 MB còn vài trăm KB.
+            . 'if command -v gzip >/dev/null; then echo "__SB_GZIP__"; tail -n ' . $tailLines . ' "$L" 2>/dev/null | gzip -c | base64 -w0; '
+            . 'else tail -n ' . $tailLines . ' "$L" 2>/dev/null; fi' . "\n";
     }
 
     /**
-     * @return array{core:bool,vhost:?string,list:string,protect:string[],source:string,log_lines:string[]}
+     * @return array{core:bool,vhost:?string,list:string,protect:string[],source:string,log_lines:string[],now:int,client:string,auto:array,auto_state:array,history:array,has_python:bool,has_cron:bool}
      */
     public static function parseSiteState(string $output): array
     {
         $parts = explode("__SB_LOG__\n", $output, 2);
         if (count($parts) !== 2) {
             throw new RuntimeException('Không đọc được trạng thái website từ VPS.');
+        }
+        if (strncmp($parts[1], "__SB_GZIP__\n", 12) === 0) {
+            $log = @gzdecode((string) base64_decode(trim(substr($parts[1], 12)), true));
+            if ($log === false) {
+                throw new RuntimeException('Không nhận đủ log từ VPS. Hãy thử lại.');
+            }
+            $parts[1] = $log;
         }
         $header = [];
         foreach (explode("\n", $parts[0]) as $line) {
@@ -585,6 +678,13 @@ final class SiteAttackBlocker
             'list' => is_string($list) ? $list : '',
             'protect' => self::extractRanges($header['PROTECT'] ?? ''),
             'source' => $header['SOURCE'] ?? '',
+            'now' => (int) ($header['NOW'] ?? 0) ?: time(),
+            'client' => self::extractRanges($header['CLIENT'] ?? '')[0] ?? '',
+            'auto' => self::parseAutoConfig((string) base64_decode($header['AUTO'] ?? '', true)),
+            'auto_state' => (array) (json_decode((string) base64_decode($header['STATE'] ?? '', true), true) ?: []),
+            'history' => self::parseHistory((string) base64_decode($header['HISTORY'] ?? '', true)),
+            'has_python' => substr($header['AGENTENV'] ?? '', 0, 1) === '1',
+            'has_cron' => substr($header['AGENTENV'] ?? '', 1, 1) === '1',
             'log_lines' => preg_split('/\r\n|\r|\n/', $parts[1]) ?: [],
         ];
     }
@@ -619,20 +719,263 @@ final class SiteAttackBlocker
             $p['server'] => null,
             $p['http'] => null,
             $p['list'] => null,
+            $p['auto'] => null,
+            $p['state'] => null,
         ];
+    }
+
+    /**
+     * File của tiến trình tự động trên VPS. Cần có khi bật tự động hoặc khi có mục chặn tạm thời.
+     *
+     * @return array<string,string>
+     */
+    public static function buildAgentFiles(string $agentSource): array
+    {
+        $strip = static fn (string $pattern): string => substr($pattern, 1, (int) strrpos($pattern, '#') - 1);
+
+        return [
+            self::AGENT_FILE => str_replace("\r\n", "\n", $agentSource),
+            self::AGENT_CONFIG => json_encode([
+                'brute_re' => $strip(self::BRUTE_PATH),
+                'scan_re' => $strip(self::SCAN_PATH),
+                'cloudflare' => self::CLOUDFLARE_RANGES,
+            ], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n",
+            self::AGENT_CRON => "# Site Attack Blocker - tu dong chan va go chan IP theo tung website\n"
+                . "SHELL=/bin/sh\nPATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n"
+                . '* * * * * root python3 ' . self::AGENT_FILE . " >/dev/null 2>&1\n",
+        ];
+    }
+
+    /**
+     * Kiểm tra và chuẩn hóa cấu hình tự động do người dùng nhập.
+     *
+     * @param array<string,mixed> $input
+     */
+    public static function normalizeAutoConfig(array $input): array
+    {
+        $number = static function ($value, int $min, int $max, string $label): int {
+            $value = is_int($value) ? (string) $value : (is_string($value) ? trim($value) : '');
+            if ($value === '' || !ctype_digit($value) || strlen($value) > 9 || (int) $value < $min || (int) $value > $max) {
+                throw new InvalidArgumentException($label . ' phải là số nguyên từ ' . $min . ' đến ' . $max . '.');
+            }
+
+            return (int) $value;
+        };
+        $defaults = self::DEFAULT_AUTO_CONFIG;
+        $labels = [
+            'brute' => 'Ngưỡng dò mật khẩu', 'scan' => 'Ngưỡng quét file',
+            'peak_per_minute' => 'Ngưỡng request/phút', 'not_found' => 'Ngưỡng lỗi 404',
+        ];
+        $thresholds = [];
+        foreach ($labels as $key => $label) {
+            $thresholds[$key] = $number($input['thresholds'][$key] ?? $defaults['thresholds'][$key], 0, 100000, $label);
+        }
+        if (!empty($input['enabled']) && array_sum($thresholds) === 0) {
+            throw new InvalidArgumentException('Phải đặt ít nhất một ngưỡng lớn hơn 0.');
+        }
+        $whitelist = [];
+        $raw = $input['whitelist'] ?? [];
+        foreach (is_array($raw) ? $raw : (preg_split('/[\s,]+/', (string) $raw) ?: []) as $token) {
+            if ($token !== '') {
+                $whitelist[] = self::normalizeEntry((string) $token, false);
+            }
+        }
+
+        return [
+            'enabled' => !empty($input['enabled']),
+            'block_minutes' => $number($input['block_minutes'] ?? $defaults['block_minutes'], 1, 43200, 'Số phút chặn'),
+            'window_minutes' => $number($input['window_minutes'] ?? $defaults['window_minutes'], 1, 60, 'Khoảng phân tích'),
+            'thresholds' => $thresholds,
+            'whitelist' => array_values(array_unique($whitelist)),
+        ];
+    }
+
+    /** Đọc <site>.auto.json; file thiếu hoặc hỏng thì trả về cấu hình mặc định (tắt). */
+    public static function parseAutoConfig(string $json): array
+    {
+        $data = json_decode($json, true);
+        try {
+            return is_array($data) ? self::normalizeAutoConfig($data) + ['saved' => true] : self::DEFAULT_AUTO_CONFIG + ['saved' => false];
+        } catch (InvalidArgumentException $exception) {
+            return self::DEFAULT_AUTO_CONFIG + ['saved' => false];
+        }
+    }
+
+    /** @param string[] $protectedRanges IP/CIDR được bảo vệ tại thời điểm lưu, tiến trình tự động không bao giờ chặn */
+    public static function buildAutoConfigJson(array $config, array $protectedRanges): string
+    {
+        $config = self::normalizeAutoConfig($config);
+        $config['protect'] = array_values(array_unique(array_merge($protectedRanges, $config['whitelist'])));
+
+        return json_encode($config, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n";
+    }
+
+    /**
+     * Script đọc vhost, danh sách chặn và cấu hình tự động của nhiều website trong một lần kết nối.
+     *
+     * @param string[] $sites
+     */
+    public static function buildBatchStateScript(array $sites): string
+    {
+        $script = 'export LC_ALL=C' . "\n"
+            . 'echo "__SB_PROTECT__=$(hostname -I 2>/dev/null) $(grep -h "^ignoreip" /etc/fail2ban/jail.local '
+            . '/etc/fail2ban/jail.d/*.local /etc/fail2ban/jail.d/*.conf 2>/dev/null | cut -d= -f2- | tr "\n" " ")"' . "\n"
+            . 'echo "__SB_CLIENT__=${SSH_CLIENT%% *}"' . "\n"
+            . 'echo "__SB_AGENTENV__=$(command -v python3 >/dev/null && echo 1 || echo 0)$(pgrep -x "cron|crond" >/dev/null && echo 1 || echo 0)"' . "\n";
+        foreach ($sites as $site) {
+            $p = self::sitePaths($site);
+            $script .= 'printf "__SB_SITE__\t%s\t%s\t%s\t%s\n" ' . $site . ' "$(base64 -w0 ' . $p['vhost'] . ' 2>/dev/null)" "$(base64 -w0 '
+                . $p['list'] . ' 2>/dev/null)" "$(base64 -w0 ' . $p['auto'] . ' 2>/dev/null)"' . "\n";
+        }
+
+        return $script . 'echo __SB_END__' . "\n";
+    }
+
+    /** @return array{protect:string[],client:string,has_python:bool,has_cron:bool,sites:array<string,array{vhost:string,list:string,auto:array}>} */
+    public static function parseBatchState(string $output): array
+    {
+        if (strpos($output, '__SB_END__') === false) {
+            throw new RuntimeException('Không đọc được đầy đủ trạng thái các website từ VPS.');
+        }
+        $state = ['protect' => [], 'client' => '', 'has_python' => false, 'has_cron' => false, 'sites' => []];
+        foreach (preg_split('/\r\n|\r|\n/', $output) ?: [] as $line) {
+            if (strncmp($line, "__SB_SITE__\t", 12) === 0) {
+                $cols = explode("\t", $line);
+                if (count($cols) === 5 && self::isValidSiteName($cols[1])) {
+                    $state['sites'][$cols[1]] = [
+                        'vhost' => (string) base64_decode($cols[2], true),
+                        'list' => (string) base64_decode($cols[3], true),
+                        'auto' => self::parseAutoConfig((string) base64_decode($cols[4], true)),
+                    ];
+                }
+            } elseif (preg_match('/^__SB_(PROTECT|CLIENT|AGENTENV)__=(.*)$/', $line, $m) === 1) {
+                if ($m[1] === 'PROTECT') {
+                    $state['protect'] = self::extractRanges($m[2]);
+                } elseif ($m[1] === 'CLIENT') {
+                    $state['client'] = self::extractRanges($m[2])[0] ?? '';
+                } else {
+                    $state['has_python'] = substr($m[2], 0, 1) === '1';
+                    $state['has_cron'] = substr($m[2], 1, 1) === '1';
+                }
+            }
+        }
+
+        return $state;
+    }
+
+    /**
+     * Lập kế hoạch bật tự động cho nhiều website. Không đổi website đã bật, tôn trọng website người dùng đã chủ động tắt.
+     *
+     * @param array<string,array{vhost:string,list:string,auto:array}> $sites
+     * @param string[] $protectedRanges
+     * @return array{files:array<string,string>,status:array<string,string>} status: moi | cai-lai | da-bat | da-tat | loi
+     */
+    public static function planBatchProtect(array $sites, array $protectedRanges, int $blockMinutes, string $clientIp): array
+    {
+        $files = [];
+        $status = [];
+        foreach ($sites as $site => $data) {
+            $site = (string) $site;
+            $config = $data['auto'];
+            if ($config['saved'] && !$config['enabled']) {
+                $status[$site] = 'da-tat';
+                continue;
+            }
+            if ($config['saved'] && self::hasHook($data['vhost'])) {
+                $status[$site] = 'da-bat';
+                continue;
+            }
+            $new = !$config['saved'];
+            if ($new) {
+                $config = ['enabled' => true, 'block_minutes' => $blockMinutes, 'whitelist' => $clientIp];
+            }
+            try {
+                $siteFiles = self::buildInstallFiles($site, $data['vhost'], self::parseBlocklist($data['list']));
+                $siteFiles[self::sitePaths($site)['auto']] = self::buildAutoConfigJson($config, $protectedRanges);
+            } catch (InvalidArgumentException | RuntimeException $exception) {
+                $status[$site] = 'loi';
+                continue;
+            }
+            $files += $siteFiles;
+            $status[$site] = $new ? 'moi' : 'cai-lai';
+        }
+
+        return ['files' => $files, 'status' => $status];
+    }
+
+    /**
+     * Chạy tiến trình tự động ngay (không đợi cron) rồi đếm số IP đang chặn của từng website.
+     *
+     * @param string[] $sites
+     */
+    public static function buildAgentRunScript(array $sites): string
+    {
+        $script = '[ -f ' . self::AGENT_FILE . ' ] && python3 ' . self::AGENT_FILE . " >/dev/null 2>&1\n";
+        foreach ($sites as $site) {
+            $script .= 'printf "__SB_COUNT__\t%s\t%s\n" ' . $site . ' "$(grep -c " 1;" ' . self::sitePaths($site)['list'] . ' 2>/dev/null)"' . "\n";
+        }
+
+        return $script;
+    }
+
+    /** @return array<string,int> */
+    public static function parseAgentRun(string $output): array
+    {
+        preg_match_all('/^__SB_COUNT__\t(\S+)\t(\d+)\r?$/m', $output, $matches, PREG_SET_ORDER);
+
+        return array_map('intval', array_column($matches, 2, 1));
+    }
+
+    /** Thời điểm hết hạn (epoch) của một mục chặn, null = chặn vĩnh viễn. */
+    public static function entryExpiry(string $note): ?int
+    {
+        return preg_match('/^exp=(\d{10})(?:\s|$)/', $note, $m) === 1 ? (int) $m[1] : null;
+    }
+
+    /** Ghi chú của mục chặn tay; $minutes = 0 là vĩnh viễn. $now lấy theo đồng hồ của VPS. */
+    public static function buildNote(string $reason, int $minutes, int $now): string
+    {
+        // Lý do do người dùng gửi lên không được tự đặt thời hạn vì "exp=" chỉ có hiệu lực ở đầu ghi chú.
+        return ($minutes > 0 ? 'exp=' . ($now + $minutes * 60) . ' ' : '') . date('Y-m-d H:i', $now) . ' ' . mb_substr($reason, 0, 80);
+    }
+
+    /** @param array<string,string> $entries */
+    public static function hasTemporaryEntries(array $entries): bool
+    {
+        foreach ($entries as $note) {
+            if (self::entryExpiry($note) !== null) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** @return array<int,array{time:string,kind:string,ip:string,reason:string}> mới nhất trước */
+    public static function parseHistory(string $text): array
+    {
+        $rows = [];
+        foreach (explode("\n", $text) as $line) {
+            $cols = explode("\t", $line);
+            if (count($cols) === 5) {
+                $rows[] = ['time' => $cols[0], 'kind' => $cols[2], 'ip' => $cols[3], 'reason' => $cols[4]];
+            }
+        }
+
+        return array_reverse($rows);
     }
 
     /**
      * Đọc kết quả của buildOverviewScript().
      *
-     * @return array<int,array{site:string,hooked:bool,blocked:int,log:string,requests:int,brute:int,scan:int}>
+     * @return array<int,array{site:string,hooked:bool,blocked:int,log:string,requests:int,brute:int,scan:int,auto:bool,peak:int}>
      */
     public static function parseOverview(string $output): array
     {
         $rows = [];
         foreach (preg_split('/\r\n|\r|\n/', $output) ?: [] as $line) {
             $cols = explode("\t", $line);
-            if (count($cols) !== 7 || !self::isValidSiteName($cols[0])) {
+            if (count($cols) !== 9 || !self::isValidSiteName($cols[0])) {
                 continue;
             }
             $rows[] = [
@@ -643,6 +986,8 @@ final class SiteAttackBlocker
                 'requests' => (int) $cols[4],
                 'brute' => (int) $cols[5],
                 'scan' => (int) $cols[6],
+                'auto' => $cols[7] === '1',
+                'peak' => (int) $cols[8],
             ];
         }
         usort($rows, static function (array $a, array $b): int {

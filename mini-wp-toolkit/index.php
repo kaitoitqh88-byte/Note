@@ -52,7 +52,7 @@ try {
         }
 
         #sidebarNav .submenu.show {
-            max-height: 1000px;
+            max-height: 4000px;
         }
 
         @media (min-width: 992px) {
@@ -61,7 +61,7 @@ try {
             }
         }
 
-        @media (min-width: 901px) {
+        @media (min-width: 992px) {
             #sidebarToggle {
                 display: none;
             }

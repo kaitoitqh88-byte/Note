@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/SshAuthPause.php';
 /**
  * aapnel_password.php
  * Reset password aaPanel qua SSH theo VPS da chon
@@ -123,10 +124,10 @@ function resetAaPanelPasswordBySsh(array $vps, $newPassword) {
 
     try {
         $ssh = new SSH2($vps['ip'], 22, 15);
-        if (!$ssh->login($vps['username'], $vps['password'])) {
+        if (!\SshAuthPause::login($ssh, $vps['username'], $vps['password'], 'aapnel_password')) {
             return [
                 'success' => false,
-                'message' => 'Dang nhap SSH that bai'
+                'message' => \SshAuthPause::failureMessage('Dang nhap SSH that bai')
             ];
         }
 

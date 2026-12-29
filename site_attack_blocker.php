@@ -1,10 +1,13 @@
 <?php
 
 declare(strict_types=1);
+require_once __DIR__ . '/SshAuthPause.php';
 
 use phpseclib3\Net\SSH2;
 
 require_once __DIR__ . '/SiteAttackBlocker.php';
+require_once __DIR__ . '/SiteAttackHistory.php';
+require_once __DIR__ . '/includes/tool_env.php';
 
 $autoloadFile = __DIR__ . '/vendor/autoload.php';
 $sshLibraryAvailable = is_file($autoloadFile);
@@ -29,10 +32,7 @@ if (empty($_SESSION['sab_csrf'])) {
     $_SESSION['sab_csrf'] = bin2hex(random_bytes(32));
 }
 
-$toolPassword = getenv('VPS_DNS_TOOL_PASSWORD');
-if (!is_string($toolPassword) || $toolPassword === '') {
-    $toolPassword = (string) ($_SERVER['VPS_DNS_TOOL_PASSWORD'] ?? $_ENV['VPS_DNS_TOOL_PASSWORD'] ?? '');
-}
+$toolPassword = toolEnv('VPS_DNS_TOOL_PASSWORD');
 $passwordConfigured = strlen($toolPassword) >= 16;
 $authenticated = !empty($_SESSION['sab_authenticated'])
     && (int) ($_SESSION['sab_authenticated_at'] ?? 0) > time() - 3600;
@@ -85,8 +85,8 @@ function sabConnect(array $vps): SSH2
 
     $ssh = new SSH2($host, $port, 10);
     $ssh->setTimeout(120);
-    if (!$ssh->login($username, $password)) {
-        throw new RuntimeException('Đăng nhập SSH thất bại với VPS đã chọn.');
+    if (!\SshAuthPause::login($ssh, $username, $password, 'site_attack_blocker')) {
+        throw new RuntimeException(\SshAuthPause::failureMessage('Đăng nhập SSH thất bại với VPS đã chọn.'));
     }
 
     return $ssh;
@@ -94,8 +94,10 @@ function sabConnect(array $vps): SSH2
 
 function sabRun(SSH2 $ssh, string $script): string
 {
-    $command = 'printf %s ' . escapeshellarg(base64_encode($script)) . ' | base64 -d | bash';
-    $output = $ssh->exec($command);
+    $output = '';
+    foreach (SiteAttackBlocker::buildRunCommands($script) as $command) {
+        $output = $ssh->exec($command);
+    }
     if (!is_string($output)) {
         throw new RuntimeException('Không nhận được kết quả từ VPS.');
     }
@@ -116,6 +118,132 @@ function sabApply(SSH2 $ssh, array $files): void
     throw new RuntimeException('Áp dụng cấu hình thất bại: ' . trim($output));
 }
 
+/** File của tiến trình tự động trên VPS; báo lỗi sớm nếu VPS thiếu python3 hoặc cron. */
+function sabAgentFiles(array $siteState): array
+{
+    if (!$siteState['has_python'] || !$siteState['has_cron']) {
+        throw new RuntimeException('VPS chưa có ' . (!$siteState['has_python'] ? 'python3' : 'dịch vụ cron đang chạy')
+            . ' nên không thể tự động chặn và gỡ chặn. Chưa thay đổi gì.');
+    }
+    $source = file_get_contents(__DIR__ . '/site_blocker_agent.py');
+    if (!is_string($source) || $source === '') {
+        throw new RuntimeException('Không đọc được site_blocker_agent.py.');
+    }
+
+    return SiteAttackBlocker::buildAgentFiles($source);
+}
+
+/**
+ * Bật tự động chặn cho nhiều website trên một VPS: một lần kết nối, một lần reload nginx.
+ *
+ * @param string[] $sites
+ * @return array<string,array{status:string,blocked:int}>
+ */
+function sabAutoProtect($ssh, array $vps, array $sites, int $minutes): array
+{
+    $state = SiteAttackBlocker::parseBatchState(sabRun($ssh, SiteAttackBlocker::buildBatchStateScript($sites)));
+    $agentFiles = sabAgentFiles($state);
+    $protected = array_values(array_unique(array_merge(
+        $state['protect'],
+        SiteAttackBlocker::extractRanges((string) $vps['ip']),
+        sabWhitelistFromEnv()
+    )));
+    $plan = SiteAttackBlocker::planBatchProtect($state['sites'], $protected, $minutes, $state['client']);
+    if ($plan['files'] !== []) {
+        sabApply($ssh, $plan['files'] + $agentFiles);
+    }
+    $counts = SiteAttackBlocker::parseAgentRun(sabRun($ssh, SiteAttackBlocker::buildAgentRunScript($sites)));
+    $result = [];
+    foreach ($sites as $site) {
+        $result[$site] = ['status' => $plan['status'][$site] ?? 'loi', 'blocked' => $counts[$site] ?? 0];
+    }
+
+    return $result;
+}
+
+/** @return string[] danh sách tên website hợp lệ từ JSON do trang gửi lên */
+function sabSiteList(string $json, int $max): array
+{
+    $sites = json_decode($json, true);
+    if (!is_array($sites) || count($sites) > $max) {
+        throw new RuntimeException('Danh sách website không hợp lệ.');
+    }
+    foreach ($sites as $site) {
+        if (!is_string($site) || !SiteAttackBlocker::isValidSiteName($site)) {
+            throw new RuntimeException('Danh sách website không hợp lệ.');
+        }
+    }
+
+    return array_values(array_unique($sites));
+}
+
+/**
+ * Quét một VPS và nếu được yêu cầu thì bật chặn luôn cho website bị tấn công, dùng chung một kết nối SSH.
+ *
+ * @param string $scope priority = chỉ website từng bị tấn công, rest = các website còn lại
+ * @param string[] $skip website đã quét ở lượt ưu tiên
+ */
+function sabScan(array $vps, SiteAttackHistory $history, string $scope, array $skip, int $protectMinutes): array
+{
+    $ip = trim((string) $vps['ip']);
+    $known = $history->forVps($ip);
+    $only = $scope === 'priority' ? array_map('strval', array_keys($known)) : null;
+    if ($only === []) {
+        return ['rows' => [], 'priority_count' => 0];
+    }
+    $ssh = sabConnect($vps);
+    $output = sabRun($ssh, SiteAttackBlocker::buildOverviewScript(10000, $only, $skip));
+    $complete = strpos($output, '__SB_END__') !== false;
+    $rows = SiteAttackBlocker::parseOverview($output);
+    foreach ($rows as &$row) {
+        $row['attacked'] = SiteAttackBlocker::isAttacked($row);
+    }
+    unset($row);
+
+    $result = [];
+    if (!$complete) {
+        $result['warning'] = 'VPS trả lời chậm nên kết quả quét chưa đủ các website.';
+    }
+    // Website cũ không còn vhost thì bỏ khỏi danh sách ưu tiên, nhưng chỉ khi script đã chạy trọn vẹn.
+    $missing = $complete && $only !== null ? array_diff($only, array_column($rows, 'site')) : [];
+    try {
+        $known = $history->record($ip, $rows, $missing);
+    } catch (RuntimeException $exception) {
+        $result['warning'] = $exception->getMessage();
+    }
+    foreach ($rows as &$row) {
+        $row['times'] = $known[$row['site']]['times'] ?? 0;
+        $row['last'] = $known[$row['site']]['last'] ?? 0;
+    }
+    unset($row);
+
+    $attacked = array_column(array_filter($rows, static fn (array $row): bool => $row['attacked']), 'site');
+    if ($protectMinutes > 0 && $attacked !== []) {
+        try {
+            $result['protect'] = sabAutoProtect($ssh, $vps, $attacked, $protectMinutes);
+        } catch (Throwable $exception) {
+            // Lỗi khi bật chặn không được làm mất kết quả quét.
+            $result['protect_error'] = $exception->getMessage();
+        }
+    }
+
+    return $result + ['rows' => $rows, 'priority_count' => count($known)];
+}
+
+/** Thời gian còn lại của một mục chặn, dạng dễ đọc. */
+function sabRemaining(?int $expiry, int $now): string
+{
+    if ($expiry === null) {
+        return 'Vĩnh viễn';
+    }
+    $minutes = (int) ceil(($expiry - $now) / 60);
+    if ($minutes <= 0) {
+        return 'Đang chờ gỡ';
+    }
+
+    return 'Còn ' . ($minutes >= 60 ? intdiv($minutes, 60) . ' giờ ' : '') . ($minutes % 60) . ' phút';
+}
+
 function sabIsValidVpsId(string $vpsId, array $vpsList): bool
 {
     return $vpsId !== '' && ctype_digit($vpsId) && array_key_exists((int) $vpsId, $vpsList);
@@ -123,11 +251,12 @@ function sabIsValidVpsId(string $vpsId, array $vpsList): bool
 
 function sabWhitelistFromEnv(): array
 {
-    $value = getenv('SITE_BLOCKER_WHITELIST');
+    $value = toolEnv('SITE_BLOCKER_WHITELIST');
 
     return SiteAttackBlocker::extractRanges(is_string($value) ? $value : '');
 }
 
+$history = new SiteAttackHistory(__DIR__ . '/data/site_attack_blocker/history.json');
 $vpsList = [];
 $selectedVpsId = (string) ($_POST['vps_id'] ?? '');
 $selectedSite = (string) ($_POST['site'] ?? '');
@@ -147,7 +276,8 @@ try {
 }
 
 // API JSON: quét tổng quan một VPS. Trang gọi song song cho nhiều VPS đã chọn.
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'overview_json') {
+// auto_protect_json: phân tích và bật tự động chặn cho các website bị tấn công vừa quét được trên một VPS.
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && in_array($_POST['action'] ?? '', ['overview_json', 'auto_protect_json'], true)) {
     header('Content-Type: application/json; charset=utf-8');
     $respond = static function (int $status, array $payload): void {
         http_response_code($status);
@@ -167,9 +297,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'overv
     // Nhả khóa session để các request quét VPS khác chạy song song.
     session_write_close();
     try {
-        set_time_limit(180);
-        $rows = SiteAttackBlocker::parseOverview(sabRun(sabConnect($vpsList[(int) $vpsId]), SiteAttackBlocker::buildOverviewScript()));
-        $respond(200, ['vps_id' => $vpsId, 'rows' => $rows]);
+        set_time_limit(300);
+        $minutes = (string) ($_POST['block_minutes'] ?? '0');
+        if (!ctype_digit($minutes) || strlen($minutes) > 5 || (int) $minutes > 43200) {
+            throw new RuntimeException('Số phút chặn phải từ 1 đến 43200.');
+        }
+        $vps = $vpsList[(int) $vpsId];
+        if ($_POST['action'] === 'auto_protect_json') {
+            $sites = sabSiteList((string) ($_POST['sites'] ?? ''), 500);
+            if ($sites === [] || (int) $minutes < 1) {
+                throw new RuntimeException('Thiếu website hoặc số phút chặn.');
+            }
+            $respond(200, ['vps_id' => $vpsId, 'sites' => sabAutoProtect(sabConnect($vps), $vps, $sites, (int) $minutes)]);
+        }
+        $scope = ($_POST['scope'] ?? '') === 'priority' ? 'priority' : 'rest';
+        $skip = sabSiteList((string) ($_POST['skip'] ?? '[]'), 5000);
+        $respond(200, ['vps_id' => $vpsId] + sabScan($vps, $history, $scope, $skip, (int) $minutes));
     } catch (Throwable $exception) {
         $respond(200, ['vps_id' => $vpsId, 'error' => $exception->getMessage()]);
     }
@@ -217,11 +360,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $error = 'Vui lòng đăng nhập.';
     } elseif (!sabIsValidVpsId($selectedVpsId, $vpsList)) {
         $error = 'Vui lòng chọn VPS hợp lệ.';
-    } elseif (!in_array($action, ['analyze', 'block', 'unblock', 'uninstall'], true)) {
+    } elseif (!in_array($action, ['analyze', 'block', 'unblock', 'uninstall', 'auto_save'], true)) {
         $error = 'Thao tác không hợp lệ.';
     } elseif (!SiteAttackBlocker::isValidSiteName($selectedSite)) {
         $error = 'Website không hợp lệ.';
     } else {
+        // Các thao tác dưới đây không ghi session; nhả khóa để nhiều request ajax chạy song song.
+        session_write_close();
         try {
             set_time_limit(180);
             $vps = $vpsList[(int) $selectedVpsId];
@@ -235,12 +380,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $protectedRanges = array_values(array_unique(array_merge(
                     $siteState['protect'],
                     SiteAttackBlocker::extractRanges((string) $vps['ip']),
-                    sabWhitelistFromEnv()
+                    sabWhitelistFromEnv(),
+                    $siteState['auto']['whitelist']
                 )));
                 $blocklist = SiteAttackBlocker::parseBlocklist($siteState['list']);
 
                 if ($action === 'block') {
                     $added = 0;
+                    $minutesRaw = (string) ($_POST['block_minutes'] ?? '0');
+                    if (!ctype_digit($minutesRaw) || strlen($minutesRaw) > 5 || (int) $minutesRaw > 43200) {
+                        throw new RuntimeException('Thời hạn chặn không hợp lệ.');
+                    }
+                    $minutes = (int) $minutesRaw;
                     $skipped = [];
                     $notes = is_array($_POST['notes'] ?? null) ? $_POST['notes'] : [];
                     $candidates = [];
@@ -263,16 +414,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             $skipped[] = $entry . ' thuộc Cloudflare, whitelist hoặc IP nội bộ';
                             continue;
                         }
-                        if (!isset($blocklist[$entry])) {
-                            $blocklist[$entry] = date('Y-m-d H:i') . ' ' . mb_substr($note, 0, 80);
+                        // Mục tạm thời được phép ghi đè để đổi thời hạn; mục vĩnh viễn giữ nguyên.
+                        if (!isset($blocklist[$entry]) || SiteAttackBlocker::entryExpiry($blocklist[$entry]) !== null) {
+                            $blocklist[$entry] = SiteAttackBlocker::buildNote($note, $minutes, $siteState['now']);
                             $added++;
                         }
                     }
                     if (count($blocklist) > 20000) {
                         throw new RuntimeException('Danh sách chặn vượt quá 20.000 mục.');
                     }
-                    sabApply($ssh, SiteAttackBlocker::buildInstallFiles($selectedSite, $siteState['vhost'], $blocklist));
-                    $message = 'Đã chặn thêm ' . $added . ' mục cho ' . $selectedSite . ' (tổng ' . count($blocklist) . ').';
+                    $files = SiteAttackBlocker::buildInstallFiles($selectedSite, $siteState['vhost'], $blocklist);
+                    if (SiteAttackBlocker::hasTemporaryEntries($blocklist)) {
+                        $files += sabAgentFiles($siteState);
+                    }
+                    sabApply($ssh, $files);
+                    $message = 'Đã chặn ' . $added . ' mục cho ' . $selectedSite . ($minutes > 0 ? ' trong ' . $minutes . ' phút' : ' vĩnh viễn')
+                        . ' (tổng ' . count($blocklist) . ').';
                     if (!SiteAttackBlocker::hasHook($siteState['vhost'])) {
                         $message .= ' Đã bật bảo vệ và bắt đầu ghi log IP thật.';
                     }
@@ -294,6 +451,39 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     }
                     sabApply($ssh, SiteAttackBlocker::buildInstallFiles($selectedSite, $siteState['vhost'], $blocklist));
                     $message = 'Đã gỡ chặn ' . $removed . ' mục.';
+                } elseif ($action === 'auto_save') {
+                    $config = SiteAttackBlocker::normalizeAutoConfig([
+                        'enabled' => ($_POST['auto_enabled'] ?? '') === '1',
+                        'block_minutes' => $_POST['auto_block_minutes'] ?? '',
+                        'window_minutes' => $_POST['auto_window_minutes'] ?? '',
+                        'thresholds' => is_array($_POST['auto_thresholds'] ?? null) ? $_POST['auto_thresholds'] : [],
+                        'whitelist' => is_string($_POST['auto_whitelist'] ?? null) ? $_POST['auto_whitelist'] : '',
+                    ]);
+                    // IP vừa bỏ khỏi whitelist không còn được bảo vệ, nên tính lại thay vì dùng $protectedRanges cũ.
+                    $protectedRanges = array_values(array_unique(array_merge(
+                        $siteState['protect'],
+                        SiteAttackBlocker::extractRanges((string) $vps['ip']),
+                        sabWhitelistFromEnv(),
+                        $config['whitelist']
+                    )));
+                    $files = [];
+                    if ($config['enabled'] || SiteAttackBlocker::hasHook($siteState['vhost'])) {
+                        foreach (array_keys($blocklist) as $entry) {
+                            if (SiteAttackBlocker::conflictsWithProtected((string) $entry, $protectedRanges)) {
+                                unset($blocklist[$entry]);
+                            }
+                        }
+                        $files = SiteAttackBlocker::buildInstallFiles($selectedSite, $siteState['vhost'], $blocklist);
+                    }
+                    if ($config['enabled']) {
+                        $files += sabAgentFiles($siteState);
+                    }
+                    $files[SiteAttackBlocker::sitePaths($selectedSite)['auto']] = SiteAttackBlocker::buildAutoConfigJson($config, $protectedRanges);
+                    sabApply($ssh, $files);
+                    $message = $config['enabled']
+                        ? 'Đã bật tự động cho ' . $selectedSite . ': mỗi phút phân tích log ' . $config['window_minutes']
+                            . ' phút gần nhất, chặn IP vượt ngưỡng và tự gỡ sau ' . $config['block_minutes'] . ' phút.'
+                        : 'Đã tắt tự động cho ' . $selectedSite . '. Các mục tạm thời đang chặn vẫn được gỡ khi hết hạn.';
                 } elseif ($action === 'uninstall') {
                     sabApply($ssh, SiteAttackBlocker::buildUninstallFiles($selectedSite, $siteState['vhost']));
                     $blocklist = [];
@@ -313,6 +503,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 
 $csrf = (string) $_SESSION['sab_csrf'];
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['ajax'] ?? '') === '1') {
+    // Ajax chỉ cần khung chi tiết, không dựng lại menu và danh sách VPS.
+    header('Content-Type: text/html; charset=utf-8');
+    if ($message !== '') {
+        echo '<p class="sab-message">' . sabEscape($message) . '</p>';
+    }
+    if ($error !== '') {
+        echo '<p class="sab-error">' . sabEscape($error) . '</p>';
+    }
+    if ($authenticated && is_array($siteState) && is_array($analysis)) {
+        include __DIR__ . '/includes/site_attack_detail.php';
+    }
+    exit;
+}
+$priorityByVps = $authenticated ? $history->all() : [];
 $currentPage = 'site_attack_blocker';
 include __DIR__ . '/includes/main_navigation.php';
 ?>
@@ -331,7 +536,7 @@ include __DIR__ . '/includes/main_navigation.php';
         .sab-page button.danger { background: #8c2525; border-color: #e27d7d; }
         .sab-page button.small { padding: 4px 9px; margin: 0; }
         .sab-table { width: 100%; margin-top: 14px; border-collapse: collapse; font-size: 14px; }
-        .sab-table th, .sab-table td { padding: 7px 8px; text-align: left; vertical-align: top; border-bottom: 1px solid #39483d; }
+        .sab-table th, .sab-table td { color: #fff; padding: 7px 8px; text-align: left; vertical-align: top; border-bottom: 1px solid #39483d; }
         .sab-table td.num, .sab-table th.num { text-align: right; font-variant-numeric: tabular-nums; }
         .sab-table code, .sab-page code { color: #cfe9d5; overflow-wrap: anywhere; }
         .sab-table tr.hot td { background: #2a1d1d; }
@@ -340,6 +545,9 @@ include __DIR__ . '/includes/main_navigation.php';
         .sab-message { color: #a4ffb2 !important; white-space: pre-wrap; }
         .sab-error { color: #ff9a9a !important; white-space: pre-wrap; }
         .sab-row { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+        #sab-detail { scroll-margin-top: 12px; }
+        #sab-detail[aria-busy="true"] { opacity: .55; pointer-events: none; }
+        .sab-badge[hidden] { display: none; }
         .sab-badge { display: inline-block; padding: 1px 7px; border-radius: 9px; font-size: 12px; background: #2f3d33; }
         .sab-badge.on { background: #255a37; }
         .sab-badge.warn { background: #6b4b12; }
@@ -400,17 +608,27 @@ include __DIR__ . '/includes/main_navigation.php';
                 <?php foreach ($vpsList as $index => $vps): ?>
                     <?php if (is_array($vps) && !empty($vps['ip'])): ?>
                         <?php $label = trim((string) ($vps['info'] ?? $vps['name'] ?? ''));
+                        $priority = $priorityByVps[trim((string) $vps['ip'])] ?? [];
                         $label = ($label !== '' ? $label . ' - ' : '') . (string) $vps['ip']; ?>
                         <label class="sab-vps-item" data-search="<?= sabEscape(strtolower($label)) ?>">
                             <input type="checkbox" class="sab-vps" value="<?= (int) $index ?>" data-label="<?= sabEscape($label) ?>"
+                                data-priority="<?= count($priority) ?>" data-last="<?= $priority === [] ? 0 : max(array_column($priority, 'last')) ?>"
                                 <?= $selectedVpsId === (string) $index ? 'checked' : '' ?>>
                             <?= sabEscape($label) ?>
+                            <span class="sab-badge warn sab-priority" title="Website từng bị tấn công, được kiểm tra trước" <?= $priority === [] ? 'hidden' : '' ?>><?= count($priority) ?> ưu tiên</span>
                         </label>
                     <?php endif; ?>
                 <?php endforeach; ?>
             </div>
+            <div class="sab-row">
+                <label><input type="checkbox" id="sab-auto-protect" checked> Quét xong thì tự phân tích và chặn cho website bị tấn công</label>
+                <label>Tự gỡ sau <input type="number" id="sab-auto-minutes" min="1" max="43200" value="60" style="width: 80px"> phút</label>
+            </div>
+            <p class="sab-muted">Áp dụng cho website có từ 10 lần dò mật khẩu hoặc quét file, hoặc có IP gửi từ 120 request/phút trong 2 giờ gần nhất.
+                Công cụ sẽ cài tiến trình tự động, sửa vhost các website đó và reload nginx một lần cho mỗi VPS. Website bạn đã chủ động tắt tự động thì giữ nguyên.</p>
             <button type="button" id="sab-scan">Quét các VPS đã chọn (2 giờ gần nhất)</button>
-            <span class="sab-muted" id="sab-scan-status"></span>
+            <button type="button" id="sab-scan-priority" title="Chỉ kiểm tra các website từng bị tấn công trong <?= SiteAttackHistory::KEEP_DAYS ?> ngày qua">Kiểm tra nhanh site ưu tiên</button>
+            <span class="sab-muted" id="sab-scan-status" role="status"></span>
         <?php endif; ?>
 
         <?php if ($message !== ''): ?><p class="sab-message"><?= sabEscape($message) ?></p><?php endif; ?>
@@ -421,119 +639,29 @@ include __DIR__ . '/includes/main_navigation.php';
         <section class="sab-card" id="sab-overview" hidden>
             <h2>Website trên các VPS đã quét (<span id="sab-site-count">0</span>)</h2>
             <p class="sab-muted">Đếm trong 2 giờ gần nhất từ 10.000 dòng log cuối của mỗi site, sắp xếp theo số request tấn công.
-                “Phân tích” mở trong tab mới để giữ bảng này.</p>
+                Website từng bị tấn công được lưu <?= SiteAttackHistory::KEEP_DAYS ?> ngày và kiểm tra trước ở các lần quét sau. “Phân tích” mở ngay bên dưới bảng.</p>
             <ul id="sab-vps-errors"></ul>
             <div class="sab-row">
                 <input type="search" id="sab-site-filter" placeholder="Lọc website" style="min-width: 260px">
                 <label class="sab-muted"><input type="checkbox" id="sab-only-attacked"> Chỉ site có tấn công</label>
             </div>
             <table class="sab-table">
-                <thead><tr><th>VPS</th><th>Website</th><th class="num">Request</th><th class="num">Dò mật khẩu</th><th class="num">Quét file</th><th>Bảo vệ</th><th class="num">IP đang chặn</th><th></th></tr></thead>
+                <thead><tr><th>VPS</th><th>Website</th><th class="num">Request</th><th class="num">Dò mật khẩu</th><th class="num">Quét file</th><th class="num">Đỉnh/phút</th><th>Bảo vệ</th><th>Tự động</th><th class="num">IP đang chặn</th><th>Kết quả</th><th></th></tr></thead>
                 <tbody id="sab-overview-body"></tbody>
             </table>
         </section>
     <?php endif; ?>
 
-    <?php if ($authenticated && is_array($siteState) && is_array($analysis)): ?>
-        <?php $hooked = $siteState['vhost'] !== null && SiteAttackBlocker::hasHook($siteState['vhost']);
-        $usingRealIpLog = strpos($siteState['source'], SiteAttackBlocker::LOG_DIR . '/') === 0; ?>
-        <section class="sab-card">
-            <p class="sab-muted">VPS: <code><?= sabEscape((string) ($vpsList[(int) $selectedVpsId]['ip'] ?? '')) ?></code></p>
-            <h2><?= sabEscape($selectedSite) ?>
-                <?php if ($hooked): ?><span class="sab-badge on">Bảo vệ đang bật</span>
-                <?php else: ?><span class="sab-badge">Chưa bật bảo vệ</span><?php endif; ?></h2>
-            <p class="sab-muted">Nguồn log: <code><?= sabEscape($siteState['source']) ?></code> ·
-                <?= number_format($analysis['parsed_lines']) ?> dòng ·
-                từ <?= sabEscape((string) $analysis['first_time']) ?> đến <?= sabEscape((string) $analysis['last_time']) ?> ·
-                <?= $analysis['suggested_count'] ?> IP được đề xuất chặn</p>
-
-            <?php if (!$hooked && count($blocklist) > 0): ?>
-                <p class="sab-error">Website có danh sách chặn nhưng vhost đã mất hook (thường do sửa website trong aaPanel). Bấm “Chặn IP đã chọn” để cài lại.</p>
-            <?php endif; ?>
-            <?php if ($analysis['cloudflare_share'] > 0.5 && !$usingRealIpLog): ?>
-                <div class="sab-note">Log này chủ yếu là IP Cloudflare (<?= (int) round($analysis['cloudflare_share'] * 100) ?>%), nên chưa thấy IP thật của kẻ tấn công.
-                    Bấm “Bật bảo vệ” để bắt đầu ghi log IP thật vào <code><?= sabEscape(SiteAttackBlocker::LOG_DIR) ?>/</code>, rồi phân tích lại sau vài phút.</div>
-            <?php endif; ?>
-
-            <form method="post">
-                <input type="hidden" name="csrf_token" value="<?= sabEscape($csrf) ?>">
-                <input type="hidden" name="vps_id" value="<?= sabEscape($selectedVpsId) ?>">
-                <input type="hidden" name="site" value="<?= sabEscape($selectedSite) ?>">
-                <table class="sab-table">
-                    <thead><tr><th><input type="checkbox" id="sab-select-suggested" title="Chọn các IP đề xuất"></th><th>IP</th><th class="num">Request</th><th class="num">Đỉnh/phút</th><th class="num">Dò MK</th><th class="num">Quét</th><th class="num">404</th><th>Lý do / URL nhiều nhất</th><th>User-Agent</th></tr></thead>
-                    <tbody>
-                    <?php foreach ($analysis['ips'] as $ip): ?>
-                        <?php $alreadyBlocked = isset($blocklist[$ip['ip']]); ?>
-                        <tr class="<?= $ip['suggested'] && !$alreadyBlocked ? 'hot' : '' ?>">
-                            <td>
-                                <?php if ($ip['protected']): ?><span class="sab-badge" title="Cloudflare / whitelist / nội bộ">Bảo vệ</span>
-                                <?php elseif ($alreadyBlocked): ?><span class="sab-badge on">Đã chặn</span>
-                                <?php else: ?>
-                                    <input type="checkbox" name="ips[]" value="<?= sabEscape($ip['ip']) ?>" class="<?= $ip['suggested'] ? 'sab-suggested' : '' ?>" <?= $ip['suggested'] ? 'checked' : '' ?>>
-                                    <input type="hidden" name="notes[<?= sabEscape($ip['ip']) ?>]" value="<?= sabEscape(implode(', ', $ip['reasons'])) ?>">
-                                <?php endif; ?>
-                            </td>
-                            <td><code><?= sabEscape($ip['ip']) ?></code></td>
-                            <td class="num"><?= number_format($ip['requests']) ?></td>
-                            <td class="num"><?= number_format($ip['peak_per_minute']) ?></td>
-                            <td class="num"><?= number_format($ip['brute']) ?></td>
-                            <td class="num"><?= number_format($ip['scan']) ?></td>
-                            <td class="num"><?= number_format($ip['not_found']) ?></td>
-                            <td>
-                                <?php if ($ip['reasons'] !== []): ?><b><?= sabEscape(implode(', ', $ip['reasons'])) ?></b><br><?php endif; ?>
-                                <?php foreach ($ip['top_paths'] as $path => $count): ?>
-                                    <span class="sab-muted"><?= (int) $count ?>× <code><?= sabEscape(mb_strimwidth((string) $path, 0, 70, '…')) ?></code></span><br>
-                                <?php endforeach; ?>
-                            </td>
-                            <td class="sab-muted"><?= sabEscape(mb_strimwidth($ip['top_ua'], 0, 60, '…')) ?></td>
-                        </tr>
-                    <?php endforeach; ?>
-                    </tbody>
-                </table>
-                <p><label for="manual">Thêm IP/CIDR thủ công (mỗi dòng một mục, CIDR tối thiểu /16 cho IPv4):</label><br>
-                    <textarea id="manual" name="manual" rows="3" cols="50" placeholder="1.2.3.4&#10;5.6.7.0/24"></textarea></p>
-                <button type="submit" name="action" value="block" onclick="return confirm('Chặn các IP đã chọn cho website này?')"><?= $hooked ? 'Chặn IP đã chọn' : 'Bật bảo vệ và chặn IP đã chọn' ?></button>
-                <button type="submit" name="action" value="analyze">Phân tích lại</button>
-            </form>
-        </section>
-
-        <section class="sab-card">
-            <h3>Danh sách đang chặn (<?= count($blocklist) ?>)</h3>
-            <?php if ($blocklist === []): ?>
-                <p class="sab-muted">Chưa chặn IP nào cho website này.</p>
-            <?php else: ?>
-                <form method="post">
-                    <input type="hidden" name="csrf_token" value="<?= sabEscape($csrf) ?>">
-                    <input type="hidden" name="vps_id" value="<?= sabEscape($selectedVpsId) ?>">
-                    <input type="hidden" name="site" value="<?= sabEscape($selectedSite) ?>">
-                    <table class="sab-table">
-                        <thead><tr><th></th><th>IP / CIDR</th><th>Ghi chú</th></tr></thead>
-                        <tbody>
-                        <?php foreach ($blocklist as $entry => $note): ?>
-                            <tr><td><input type="checkbox" name="entries[]" value="<?= sabEscape((string) $entry) ?>"></td>
-                                <td><code><?= sabEscape((string) $entry) ?></code></td>
-                                <td class="sab-muted"><?= sabEscape($note) ?></td></tr>
-                        <?php endforeach; ?>
-                        </tbody>
-                    </table>
-                    <button type="submit" name="action" value="unblock">Gỡ chặn mục đã chọn</button>
-                </form>
-            <?php endif; ?>
-            <?php if ($hooked): ?>
-                <form method="post">
-                    <input type="hidden" name="csrf_token" value="<?= sabEscape($csrf) ?>">
-                    <input type="hidden" name="vps_id" value="<?= sabEscape($selectedVpsId) ?>">
-                    <input type="hidden" name="site" value="<?= sabEscape($selectedSite) ?>">
-                    <button class="danger" type="submit" name="action" value="uninstall"
-                        onclick="return confirm('Tắt bảo vệ: gỡ hook khỏi vhost và xóa toàn bộ danh sách chặn của website này?')">Tắt bảo vệ website này</button>
-                </form>
-            <?php endif; ?>
-        </section>
-    <?php endif; ?>
+    <div id="sab-detail" aria-live="polite">
+        <?php if ($authenticated && is_array($siteState) && is_array($analysis)) {
+            include __DIR__ . '/includes/site_attack_detail.php';
+        } ?>
+    </div>
 </main>
 <script>
 (function () {
     const scanButton = document.getElementById('sab-scan');
+    const scanButtons = [scanButton, document.getElementById('sab-scan-priority')];
     if (!scanButton) {
         return;
     }
@@ -547,6 +675,7 @@ include __DIR__ . '/includes/main_navigation.php';
     const siteFilter = document.getElementById('sab-site-filter');
     const onlyAttacked = document.getElementById('sab-only-attacked');
     let rows = [];
+    let refreshTimer = 0;
 
     try {
         const saved = JSON.parse(localStorage.getItem(storageKey) || '[]');
@@ -593,26 +722,35 @@ include __DIR__ . '/includes/main_navigation.php';
         const q = siteFilter.value.trim().toLowerCase();
         const visible = rows.filter(function (r) {
             return (q === '' || r.site.toLowerCase().indexOf(q) !== -1 || r.vpsLabel.toLowerCase().indexOf(q) !== -1)
-                && (!onlyAttacked.checked || r.brute + r.scan > 0);
+                && (!onlyAttacked.checked || r.brute + r.scan > 0 || isAttacked(r));
         });
-        visible.sort(function (a, b) { return (b.brute + b.scan) - (a.brute + a.scan) || b.requests - a.requests; });
+        visible.sort(function (a, b) { return b.attacked - a.attacked || (b.brute + b.scan) - (a.brute + a.scan) || b.times - a.times || b.requests - a.requests; });
         body.replaceChildren();
         visible.forEach(function (r) {
-            const tr = el('tr', null, r.brute + r.scan >= 50 ? 'hot' : '');
+            const tr = el('tr', null, isAttacked(r) ? 'hot' : '');
             tr.appendChild(el('td', r.vpsIp, 'sab-muted'));
             const siteCell = el('td');
             siteCell.appendChild(el('code', r.site));
+            if (r.times > 0) {
+                const badge = el('span', 'Ưu tiên' + (r.times > 1 ? ' · ' + r.times + ' đợt' : ''), 'sab-badge warn');
+                badge.title = 'Lần gần nhất bị tấn công: ' + new Date(r.last * 1000).toLocaleString('vi-VN');
+                siteCell.append(' ', badge);
+            }
             tr.appendChild(siteCell);
-            [r.requests, r.brute, r.scan].forEach(function (n) { tr.appendChild(el('td', n.toLocaleString('vi-VN'), 'num')); });
+            [r.requests, r.brute, r.scan, r.peak].forEach(function (n) { tr.appendChild(el('td', n.toLocaleString('vi-VN'), 'num')); });
             const prot = el('td');
             prot.appendChild(r.hooked ? el('span', 'Đang bật', 'sab-badge on')
                 : (r.blocked > 0 ? el('span', 'Mất hook', 'sab-badge warn') : el('span', 'Chưa bật', 'sab-badge')));
             tr.appendChild(prot);
+            const auto = el('td');
+            auto.appendChild(r.auto ? el('span', 'Đang bật', 'sab-badge on') : el('span', 'Tắt', 'sab-badge'));
+            tr.appendChild(auto);
             tr.appendChild(el('td', r.blocked.toLocaleString('vi-VN'), 'num'));
+            tr.appendChild(el('td', r.result || '', r.failed ? 'sab-error' : 'sab-muted'));
             const actionCell = el('td');
             const form = document.createElement('form');
             form.method = 'post';
-            form.target = '_blank';
+            form.className = 'sab-ajax';
             form.appendChild(hidden('csrf_token', csrf));
             form.appendChild(hidden('vps_id', r.vpsId));
             form.appendChild(hidden('site', r.site));
@@ -629,66 +767,235 @@ include __DIR__ . '/includes/main_navigation.php';
     siteFilter.addEventListener('input', render);
     onlyAttacked.addEventListener('change', render);
 
-    async function scanOne(box) {
+    function isAttacked(r) { return r.attacked; }
+
+    const autoProtect = document.getElementById('sab-auto-protect');
+    const autoMinutes = document.getElementById('sab-auto-minutes');
+    const autoLabels = {
+        'moi': 'Vừa bật tự động', 'cai-lai': 'Đã cài lại bảo vệ', 'da-bat': 'Đã bật từ trước',
+        'da-tat': 'Bỏ qua: bạn đã tắt tự động', 'loi': 'Không bật được: vhost không hợp lệ'
+    };
+    try {
+        autoProtect.checked = localStorage.getItem('sab_auto_protect') !== '0';
+        autoMinutes.value = localStorage.getItem('sab_auto_minutes') || '60';
+    } catch (e) { /* dùng mặc định */ }
+    autoProtect.addEventListener('change', function () { localStorage.setItem('sab_auto_protect', autoProtect.checked ? '1' : '0'); });
+    autoMinutes.addEventListener('change', function () { if (autoMinutes.checkValidity()) { localStorage.setItem('sab_auto_minutes', autoMinutes.value); } });
+
+    async function postJson(fields) {
         const data = new FormData();
         data.append('csrf_token', csrf);
-        data.append('action', 'overview_json');
-        data.append('vps_id', box.value);
-        const label = box.dataset.label;
-        const ip = label.split(' - ').pop();
+        Object.keys(fields).forEach(function (key) { data.append(key, fields[key]); });
+        const response = await fetch(window.location.pathname, { method: 'POST', body: data, credentials: 'same-origin' });
+        let json;
         try {
-            const response = await fetch(window.location.pathname, { method: 'POST', body: data, credentials: 'same-origin' });
-            const json = await response.json();
-            if (json.error) { throw new Error(json.error); }
-            json.rows.forEach(function (r) {
-                r.vpsId = box.value;
-                r.vpsLabel = label;
-                r.vpsIp = ip;
-                rows.push(r);
-            });
+            json = await response.json();
         } catch (e) {
-            errors.appendChild(el('li', label + ': ' + e.message));
+            throw new Error('Máy chủ trả lời không hợp lệ (HTTP ' + response.status + ').');
         }
+        if (json.error) { throw new Error(json.error); }
+        return json;
     }
 
-    scanButton.addEventListener('click', async function () {
+    // Ghi kết quả bật chặn vào các dòng. Trả về true nếu có website vừa được bật.
+    function applyProtect(targets, sites) {
+        let fresh = false;
+        targets.forEach(function (r) {
+            const s = sites[r.site] || { status: 'loi', blocked: 0 };
+            r.failed = s.status === 'loi';
+            r.blocked = s.blocked;
+            if (s.status === 'moi' || s.status === 'cai-lai') { fresh = true; }
+            if (s.status !== 'loi' && s.status !== 'da-tat') { r.hooked = true; r.auto = true; }
+            // Lần cập nhật sau 90 giây trả về "da-bat"; giữ nhãn "vừa bật" của lượt quét này.
+            r.label = r.label && s.status === 'da-bat' ? r.label : autoLabels[s.status];
+            r.result = r.label + (s.blocked > 0 ? ', đang chặn ' + s.blocked + ' IP' : (r.auto && !r.failed ? ', chưa có IP vượt ngưỡng' : ''));
+        });
+        return fresh;
+    }
+    function failProtect(targets, message) {
+        targets.forEach(function (r) { r.failed = true; r.result = 'Lỗi bật chặn: ' + message; });
+    }
+
+    /** Chạy fn cho từng phần tử, tối đa n việc cùng lúc. */
+    async function pool(items, n, fn) {
+        const queue = items.slice();
+        await Promise.all(Array.from({ length: Math.min(n, queue.length) }, async function () {
+            while (queue.length > 0) { await fn(queue.shift()); }
+        }));
+    }
+
+    async function scan(priorityOnly) {
         const selected = boxes.filter(function (b) { return b.checked; });
         if (selected.length === 0) {
             status.textContent = 'Hãy chọn ít nhất một VPS.';
             return;
         }
+        const protect = autoProtect.checked;
+        const minutes = autoMinutes.value;
+        if (protect && (!autoMinutes.checkValidity() || minutes === '')) {
+            status.textContent = 'Số phút tự gỡ phải từ 1 đến 43200.';
+            return;
+        }
+        // VPS có website bị tấn công gần đây nhất được kiểm tra trước.
+        const priority = selected.filter(function (b) { return Number(b.dataset.priority) > 0; })
+            .sort(function (a, b) { return Number(b.dataset.last) - Number(a.dataset.last); });
+        if (priorityOnly && priority.length === 0) {
+            status.textContent = 'Các VPS đã chọn chưa có website ưu tiên nào. Hãy quét đầy đủ trước.';
+            return;
+        }
         const concurrency = parseInt(document.getElementById('sab-concurrency').value, 10) || 4;
+        const refresh = [];
+        const failed = new Set();
+        const finished = new Map(); // VPS -> promise của lượt ưu tiên
+        clearTimeout(refreshTimer);
         rows = [];
         errors.replaceChildren();
         overview.hidden = false;
-        scanButton.disabled = true;
+        scanButtons.forEach(function (b) { b.disabled = true; });
+        const total = priorityOnly ? priority.length : selected.length;
         let done = 0;
-        const queue = selected.slice();
-        status.textContent = 'Đang quét 0 / ' + selected.length + ' VPS…';
-        async function worker() {
-            while (queue.length > 0) {
-                await scanOne(queue.shift());
-                done++;
-                status.textContent = 'Đang quét ' + done + ' / ' + selected.length + ' VPS…';
+
+        async function scanOne(box, scope) {
+            const label = box.dataset.label;
+            try {
+                const json = await postJson({
+                    action: 'overview_json', vps_id: box.value, scope: scope, block_minutes: protect ? minutes : '0',
+                    skip: JSON.stringify(rows.filter(function (r) { return r.vpsId === box.value; }).map(function (r) { return r.site; }))
+                });
+                json.rows.forEach(function (r) {
+                    r.vpsId = box.value;
+                    r.vpsLabel = label;
+                    r.vpsIp = label.split(' - ').pop();
+                    rows.push(r);
+                });
+                const targets = json.rows.filter(isAttacked);
+                if (json.protect && applyProtect(targets, json.protect)) { refresh.push([box, targets]); }
+                if (json.protect_error) { failProtect(targets, json.protect_error); }
+                if (json.warning) { errors.appendChild(el('li', label + ': ' + json.warning)); }
+                box.dataset.priority = json.priority_count;
+                if (targets.length > 0) { box.dataset.last = Math.floor(Date.now() / 1000); }
+                const badge = box.parentElement.querySelector('.sab-priority');
+                badge.textContent = json.priority_count + ' ưu tiên';
+                badge.hidden = json.priority_count === 0;
+            } catch (e) {
+                failed.add(box);
+                errors.appendChild(el('li', label + ': ' + e.message));
+            }
+            render();
+        }
+
+        const jobs = priority.map(function (box) {
+            let resolve;
+            finished.set(box, new Promise(function (r) { resolve = r; }));
+            return async function () { await scanOne(box, 'priority'); resolve(); if (priorityOnly) { done++; } };
+        });
+        if (!priorityOnly) {
+            priority.concat(selected.filter(function (b) { return !finished.has(b); })).forEach(function (box) {
+                jobs.push(async function () {
+                    await finished.get(box);
+                    // VPS đã lỗi ở lượt ưu tiên thì không đăng nhập SSH thêm lần nữa.
+                    if (!failed.has(box)) { await scanOne(box, 'rest'); }
+                    done++;
+                });
+            });
+        }
+        const progress = function () {
+            status.textContent = 'Đang quét ' + done + ' / ' + total + ' VPS…' + (priority.length > 0 ? ' Website ưu tiên được kiểm tra trước.' : '');
+        };
+        progress();
+        await pool(jobs, concurrency, async function (job) { await job(); progress(); });
+        scanButtons.forEach(function (b) { b.disabled = false; });
+
+        const attacked = rows.filter(isAttacked);
+        let summary = (priorityOnly ? 'Đã kiểm tra ' + rows.length + ' website ưu tiên trên ' + total + ' VPS'
+            : 'Đã quét xong ' + total + ' VPS, ' + rows.length + ' website')
+            + (failed.size ? ', ' + failed.size + ' VPS lỗi. ' : '. ')
+            + (attacked.length === 0 ? 'Không có website nào bị tấn công.' : attacked.length + ' website bị tấn công'
+                + (protect ? ', ' + attacked.filter(function (r) { return r.auto && !r.failed; }).length + ' website đang được tự động chặn.' : '.'));
+        status.textContent = summary;
+        if (refresh.length > 0) {
+            // Website vừa bật mới bắt đầu ghi IP thật, nên phân tích lại sau 90 giây để có số IP bị chặn.
+            status.textContent = summary + ' Tự cập nhật số IP bị chặn sau 90 giây…';
+            refreshTimer = setTimeout(async function () {
+                scanButtons.forEach(function (b) { b.disabled = true; });
+                await pool(refresh, concurrency, async function (item) {
+                    try {
+                        const json = await postJson({
+                            action: 'auto_protect_json', vps_id: item[0].value, block_minutes: minutes,
+                            sites: JSON.stringify(item[1].map(function (r) { return r.site; }))
+                        });
+                        applyProtect(item[1], json.sites);
+                    } catch (e) {
+                        failProtect(item[1], e.message);
+                    }
+                    render();
+                });
+                scanButtons.forEach(function (b) { b.disabled = false; });
+                status.textContent = summary + ' Đã cập nhật số IP bị chặn.';
+            }, 90000);
+        }
+    }
+    scanButton.addEventListener('click', function () { scan(false); });
+    document.getElementById('sab-scan-priority').addEventListener('click', function () { scan(true); });
+
+    // Phân tích, chặn, gỡ chặn, lưu tự động, tắt bảo vệ: gửi ajax và chỉ thay khung chi tiết.
+    const detail = document.getElementById('sab-detail');
+    let detailRequest = 0;
+    async function submitDetail(form, submitter) {
+        const data = new FormData(form);
+        if (submitter && submitter.name) { data.set(submitter.name, submitter.value); }
+        data.set('ajax', '1');
+        const request = ++detailRequest;
+        const fromTable = !detail.contains(form);
+        if (fromTable) {
+            detail.replaceChildren(el('p', 'Đang phân tích ' + data.get('site') + '…', 'sab-muted'));
+            detail.scrollIntoView({ behavior: 'smooth' });
+        }
+        detail.setAttribute('aria-busy', 'true');
+        let html = '';
+        let failure = '';
+        try {
+            const response = await fetch(window.location.pathname, { method: 'POST', body: data, credentials: 'same-origin' });
+            html = await response.text();
+            if (!response.ok) { failure = 'Máy chủ báo lỗi HTTP ' + response.status + '.'; }
+        } catch (e) {
+            failure = 'Không gửi được yêu cầu: ' + e.message;
+        }
+        if (request !== detailRequest) { return; } // người dùng đã mở website khác
+        detail.removeAttribute('aria-busy');
+        if (failure !== '') {
+            detail.prepend(el('p', failure, 'sab-error'));
+        } else {
+            const parsed = new DOMParser().parseFromString(html, 'text/html');
+            const hasDetail = parsed.getElementById('sab-detail-head') !== null;
+            // Lỗi không kèm khung chi tiết (mất SSH, hết phiên) thì giữ nguyên những gì đang xem.
+            if (hasDetail || fromTable) { detail.replaceChildren(); }
+            detail.querySelectorAll(':scope > p').forEach(function (p) { p.remove(); });
+            detail.prepend.apply(detail, Array.from(parsed.body.childNodes));
+            const head = document.getElementById('sab-detail-head');
+            const row = hasDetail && rows.find(function (r) { return r.vpsId === head.dataset.vps && r.site === head.dataset.site; });
+            if (row) {
+                row.hooked = head.dataset.hooked === '1';
+                row.auto = head.dataset.auto === '1';
+                row.blocked = Number(head.dataset.blocked); row.result = '';
                 render();
             }
         }
-        const workers = [];
-        for (let i = 0; i < Math.min(concurrency, selected.length); i++) { workers.push(worker()); }
-        await Promise.all(workers);
-        scanButton.disabled = false;
-        status.textContent = 'Đã quét xong ' + selected.length + ' VPS, ' + rows.length + ' website'
-            + (errors.children.length ? ', ' + errors.children.length + ' VPS lỗi.' : '.');
+        detail.scrollIntoView({ behavior: 'smooth' });
+    }
+    document.addEventListener('submit', function (event) {
+        if (event.target.matches('.sab-ajax') || detail.contains(event.target)) {
+            event.preventDefault();
+            submitDetail(event.target, event.submitter);
+        }
+    });
+    document.addEventListener('change', function (event) {
+        if (event.target.id === 'sab-select-suggested') {
+            detail.querySelectorAll('input.sab-suggested').forEach(function (box) { box.checked = event.target.checked; });
+        }
     });
 })();
 
-    const sabSelect = document.getElementById('sab-select-suggested');
-    if (sabSelect) {
-        sabSelect.checked = true;
-        sabSelect.addEventListener('change', function () {
-            document.querySelectorAll('input.sab-suggested').forEach(function (box) { box.checked = sabSelect.checked; });
-        });
-    }
 </script>
 </body>
 </html>

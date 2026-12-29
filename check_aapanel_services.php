@@ -15,6 +15,7 @@ if (!is_file($autoloadFile)) {
     exit(1);
 }
 require_once $autoloadFile;
+require_once __DIR__ . '/SshAuthPause.php';
 
 function loadServiceMonitorVpsList(string $file): array
 {
@@ -139,8 +140,10 @@ function checkAaPanelServices(array $vps): array
         $ssh = new SSH2($host, $port, 10);
         $ssh->setTimeout(10);
 
-        if (!$ssh->login($username, $password)) {
-            $result['error'] = 'Đăng nhập SSH thất bại.';
+        // Đăng nhập qua bộ đánh dấu lỗi đăng nhập dùng chung: VPS đang bị đánh dấu thì không mở kết nối.
+        if (!SshAuthPause::login($ssh, $username, $password, 'Service monitor')) {
+            $result['ssh_status'] = SshAuthPause::lastBlocked() ? 'auth_paused' : 'auth_failed';
+            $result['error'] = SshAuthPause::failureMessage('Đăng nhập SSH thất bại.');
             return $result;
         }
 
@@ -202,6 +205,11 @@ function saveAaPanelServiceMonitorCache(string $file, array $data): void
             @unlink($temporaryFile);
         }
     }
+}
+
+// Cho phép nạp các hàm ở trên (để test) mà không chạy vòng kiểm tra bên dưới.
+if (defined('AAPANEL_SERVICE_MONITOR_NO_RUN')) {
+    return;
 }
 
 $lockFile = __DIR__ . '/aapanel_service_monitor.lock';

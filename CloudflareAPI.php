@@ -979,6 +979,22 @@ class CloudflareAPI {
     }
 
     /**
+     * Xóa hẳn zone khỏi tài khoản Cloudflare (không hoàn tác).
+     */
+    public function deleteZone($zoneId) {
+        $response = $this->makeRequest("zones/{$zoneId}", 'DELETE', null, false);
+        $this->clearCache();
+        return $response;
+    }
+
+    /**
+     * Ghi lại danh sách rule của một ruleset (dùng để gỡ một số rule, giữ các rule khác).
+     */
+    public function replaceRulesetRules($zoneId, array $ruleset, array $rules) {
+        return $this->updateRulesetRules($zoneId, $ruleset, $rules);
+    }
+
+    /**
      * Xóa toàn bộ DNS records của danh sách domain đã cho
      */
     public function batchDeleteDNSRecordsByDomains($domains, $useCache = true) {
@@ -3796,7 +3812,219 @@ class CloudflareAPI {
             'errors' => $errors
         ];
     }
-    
+
+    /**
+     * Normalize a hostname / URL / URL pattern to the bare host used for matching
+     * ("https://www.Abc.com/x*" -> "abc.com", "*abc.com/*" -> "abc.com").
+     * Returns null for "*.host" (subdomain-only wildcard) and for non-host strings.
+     */
+    public static function redirectMatchHost($value) {
+        $value = strtolower(trim((string)$value));
+        if ($value === '' || $value[0] === '/') {
+            return null;
+        }
+        $value = preg_replace('#^\*?https?://#', '', $value);
+        $host = preg_split('#[/?\#]#', $value)[0];
+        if (strpos($host, '*.') === 0) {
+            return null;
+        }
+        $host = ltrim($host, '*');
+        $host = explode(':', $host)[0];
+        $host = rtrim($host, '.');
+        $host = preg_replace('#^www\.#', '', $host);
+        if (!preg_match('/^[a-z0-9-]+(\.[a-z0-9-]+)+$/', $host)) {
+            return null;
+        }
+        return $host;
+    }
+
+    /**
+     * Hosts referenced by a Ruleset rule expression (string literals that look like hosts/URLs).
+     */
+    public static function redirectExpressionHosts($expression) {
+        $hosts = [];
+        if (preg_match_all('/"((?:[^"\\\\]|\\\\.)*)"/', (string)$expression, $matches)) {
+            foreach ($matches[1] as $literal) {
+                $host = self::redirectMatchHost(stripcslashes($literal));
+                if ($host !== null) {
+                    $hosts[$host] = true;
+                }
+            }
+        }
+        return array_keys($hosts);
+    }
+
+    /**
+     * Delete one rule from a ruleset (other rules in the ruleset are untouched).
+     */
+    public function deleteRulesetRule($zoneId, $rulesetId, $ruleId) {
+        try {
+            $response = $this->makeRequest("zones/{$zoneId}/rulesets/{$rulesetId}/rules/{$ruleId}", 'DELETE', null, false);
+            if (is_array($response) && array_key_exists('success', $response) && !$response['success']) {
+                throw new Exception($response['errors'][0]['message'] ?? 'Failed to delete rule');
+            }
+            return ['success' => true];
+        } catch (Exception $e) {
+            return ['success' => false, 'error' => $e->getMessage()];
+        }
+    }
+
+    /**
+     * Delete only the Redirect Rules (Rulesets) whose expression targets this hostname
+     * (or its www.). Rules for other hosts in the zone are kept. A rule that also
+     * covers other hosts is not deleted and is reported in "skipped_rules".
+     */
+    public function deleteRedirectRulesForHost($zoneId, $hostname) {
+        $host = self::redirectMatchHost($hostname);
+        $result = [
+            'success' => false,
+            'deleted_rule_count' => 0,
+            'deleted_rules' => [],
+            'skipped_rules' => [],
+            'errors' => []
+        ];
+        if ($host === null) {
+            $result['errors'][] = ['name' => 'Redirect Rules', 'error' => 'Invalid hostname'];
+            return $result;
+        }
+
+        $rulesets = $this->getRulesets($zoneId, false);
+        if (empty($rulesets['success'])) {
+            $result['errors'][] = ['name' => 'Redirect Rules', 'error' => $rulesets['error'] ?? 'Failed to get rulesets'];
+            return $result;
+        }
+
+        foreach ($rulesets['result'] ?? [] as $ruleset) {
+            if (($ruleset['phase'] ?? '') !== 'http_request_dynamic_redirect' || empty($ruleset['id'])) {
+                continue;
+            }
+            $details = $this->getRuleset($zoneId, $ruleset['id'], false);
+            if (empty($details['success'])) {
+                $result['errors'][] = [
+                    'name' => $ruleset['name'] ?? 'Redirect Rules',
+                    'error' => $details['error'] ?? 'Failed to read ruleset'
+                ];
+                continue;
+            }
+            foreach ($details['result']['rules'] ?? [] as $rule) {
+                $ruleHosts = self::redirectExpressionHosts($rule['expression'] ?? '');
+                if (!in_array($host, $ruleHosts, true)) {
+                    continue;
+                }
+                $info = [
+                    'id' => $rule['id'] ?? null,
+                    'ruleset_id' => $ruleset['id'],
+                    'ruleset_name' => $ruleset['name'] ?? 'Redirect Rules',
+                    'description' => $rule['description'] ?? '',
+                    'expression' => $rule['expression'] ?? ''
+                ];
+                if (count($ruleHosts) > 1) {
+                    $info['other_hosts'] = array_values(array_diff($ruleHosts, [$host]));
+                    $result['skipped_rules'][] = $info;
+                    continue;
+                }
+                if (empty($rule['id'])) {
+                    $result['errors'][] = ['name' => $info['description'] ?: 'Redirect Rule', 'error' => 'Rule is missing its ID'];
+                    continue;
+                }
+                $deleteResult = $this->deleteRulesetRule($zoneId, $ruleset['id'], $rule['id']);
+                if (!empty($deleteResult['success'])) {
+                    $result['deleted_rules'][] = $info;
+                } else {
+                    $result['errors'][] = [
+                        'name' => $info['description'] ?: 'Redirect Rule',
+                        'error' => $deleteResult['error'] ?? 'Failed to delete rule'
+                    ];
+                }
+                usleep(200000);
+            }
+        }
+
+        $this->clearCache('rulesets');
+        $this->clearCache('ruleset_details');
+        $result['deleted_rule_count'] = count($result['deleted_rules']);
+        $result['success'] = empty($result['errors']);
+        return $result;
+    }
+
+    /**
+     * Delete forwarding (redirect) Page Rules whose URL target belongs to exactly this hostname
+     * (or its www.). Matches "host/*", "*host/*", "www.host/*", "http(s)://host/..." patterns;
+     * "*.host/*" (subdomains only) and other hosts are kept.
+     */
+    public function deleteRedirectPageRulesForHost($zoneId, $hostname) {
+        $host = self::redirectMatchHost($hostname);
+        if ($host === null) {
+            return [
+                'success' => false,
+                'deleted_page_rule_count' => 0,
+                'deleted_page_rules' => [],
+                'errors' => [['name' => 'Page Rules', 'error' => 'Invalid hostname']]
+            ];
+        }
+
+        $toDelete = [];
+        $errors = [];
+        $page = 1;
+        do {
+            $pageRules = $this->getPageRules($zoneId, false, $page, 100);
+            if (!$pageRules || empty($pageRules['success'])) {
+                $errors[] = ['name' => 'Page Rules', 'error' => $pageRules['error'] ?? 'Failed to get Page Rules'];
+                break;
+            }
+            $list = $pageRules['result'] ?? [];
+            foreach ($list as $pageRule) {
+                $isForwarding = false;
+                foreach ($pageRule['actions'] ?? [] as $action) {
+                    if (($action['id'] ?? '') === 'forwarding_url') {
+                        $isForwarding = true;
+                        break;
+                    }
+                }
+                if (!$isForwarding) {
+                    continue;
+                }
+                foreach ($pageRule['targets'] ?? [] as $target) {
+                    if (self::redirectMatchHost($target['constraint']['value'] ?? '') === $host) {
+                        $toDelete[] = $pageRule;
+                        break;
+                    }
+                }
+            }
+            $totalPages = (int)($pageRules['result_info']['total_pages'] ?? 0);
+            $hasNext = $totalPages > 0 ? $page < $totalPages : count($list) >= 100;
+            $page++;
+        } while ($hasNext);
+
+        $deleted = [];
+        foreach ($toDelete as $pageRule) {
+            if (empty($pageRule['id'])) {
+                continue;
+            }
+            $result = $this->deletePageRule($zoneId, $pageRule['id']);
+            if (!empty($result['success'])) {
+                $deleted[] = [
+                    'id' => $pageRule['id'],
+                    'targets' => $pageRule['targets'] ?? [],
+                    'actions' => $pageRule['actions'] ?? []
+                ];
+            } else {
+                $errors[] = [
+                    'name' => 'Page Rule ' . $pageRule['id'],
+                    'error' => $result['error'] ?? 'Failed to delete Page Rule'
+                ];
+            }
+            usleep(200000);
+        }
+
+        return [
+            'success' => empty($errors),
+            'deleted_page_rule_count' => count($deleted),
+            'deleted_page_rules' => $deleted,
+            'errors' => $errors
+        ];
+    }
+
     /**
      * Remove exact duplicate redirect rules while preserving one copy of each.
      */

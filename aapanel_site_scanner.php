@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/SshAuthPause.php';
 session_start();
 
 require_once __DIR__ . '/vendor/autoload.php';
@@ -59,6 +60,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if (!hash_equals($_SESSION['aapanel_scan_csrf'], $submittedToken)) {
             throw new RuntimeException('Phiên biểu mẫu không hợp lệ. Hãy tải lại trang và thử lại.');
         }
+        // Nhả khóa session trước khi chạy lâu, nếu không các trang khác dùng chung session sẽ chờ ở session_start().
+        session_write_close();
 
         if (!ctype_digit($selectedVpsId) || !in_array((int) $selectedVpsId, $availableVpsIds, true)) {
             throw new InvalidArgumentException('Vui lòng chọn VPS hợp lệ trong danh sách.');
@@ -93,13 +96,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         set_time_limit(0);
         $ssh = new SSH2($host, $port, 15);
         $ssh->setTimeout(1800);
-        if (!$ssh->login($username, $password)) {
-            throw new RuntimeException('Đăng nhập SSH thất bại với VPS đã chọn.');
+        if (!\SshAuthPause::login($ssh, $username, $password, 'aapanel_site_scanner')) {
+            throw new RuntimeException(\SshAuthPause::failureMessage('Đăng nhập SSH thất bại với VPS đã chọn.'));
         }
 
         $sftp = new SFTP($host, $port, 15);
-        if (!$sftp->login($username, $password)) {
-            throw new RuntimeException('Đăng nhập SFTP thất bại với VPS đã chọn.');
+        if (!\SshAuthPause::login($sftp, $username, $password, 'aapanel_site_scanner')) {
+            throw new RuntimeException(\SshAuthPause::failureMessage('Đăng nhập SFTP thất bại với VPS đã chọn.'));
         }
 
         $remoteScriptPath = '/tmp/aapanel-site-scan-' . bin2hex(random_bytes(12)) . '.py';

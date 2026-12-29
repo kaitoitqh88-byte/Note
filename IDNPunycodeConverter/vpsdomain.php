@@ -1,4 +1,5 @@
 <?php
+require_once dirname(__DIR__) . '/SshAuthPause.php';
 // ===== Xử lý AJAX SSH sqlite3 lên đầu file =====
 $vps_file = __DIR__ . '/../vps.json';
 $vps_list = [];
@@ -34,7 +35,7 @@ function fetch_domains_from_vps($vps) {
 
   try {
     $ssh = new \phpseclib3\Net\SSH2($vps['ip']);
-    if (!$ssh->login($vps['username'], $vps['password'])) {
+    if (!\SshAuthPause::login($ssh, $vps['username'], $vps['password'], 'VPS Domain Tool')) {
       return [];
     }
 

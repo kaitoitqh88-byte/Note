@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/SshAuthPause.php';
 /**
  * resetpassword_web.php
  * Reset password admin WordPress theo danh sach domain.
@@ -120,8 +121,8 @@ function getSshConnection(array $vps, array &$sshCache, string &$error): ?SSH2
     try {
         $ssh = new SSH2($ip, 22, SSH_TIMEOUT_SECONDS);
         $ssh->setTimeout(30);
-        if (!$ssh->login($vps['username'], $vps['password'])) {
-            $error = 'Dang nhap SSH that bai';
+        if (!\SshAuthPause::login($ssh, $vps['username'], $vps['password'], 'resetpassword_web')) {
+            $error = \SshAuthPause::failureMessage('Dang nhap SSH that bai');
             $sshCache[$ip] = ['ok' => false, 'error' => $error];
             return null;
         }

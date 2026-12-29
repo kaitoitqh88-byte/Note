@@ -1,0 +1,62 @@
+{
+    "13": {
+        "ip": "103.213.217.159",
+        "status": "online",
+        "cpu": 4,
+        "ram_total": 7.78,
+        "ram_used": 3.3,
+        "ram_percent": 42.4,
+        "disk_size": "70G",
+        "disk_used": "76G",
+        "disk_percent": "48%",
+        "sites": 109,
+        "traffic_rx": "1.39 GB",
+        "traffic_tx": "13.98 GB",
+        "last_update": 1792222103
+    },
+    "18": {
+        "ip": "103.213.9.135",
+        "status": "online",
+        "cpu": 13.4,
+        "ram_total": 7.78,
+        "ram_used": 2.16,
+        "ram_percent": 27.8,
+        "disk_size": "34G",
+        "disk_used": "112G",
+        "disk_percent": "24%",
+        "sites": 40,
+        "traffic_rx": "6.09 GB",
+        "traffic_tx": "13.22 GB",
+        "last_update": 1792222105
+    },
+    "24": {
+        "ip": "103.213.9.109",
+        "status": "online",
+        "cpu": 1.6,
+        "ram_total": 7.78,
+        "ram_used": 2.24,
+        "ram_percent": 28.8,
+        "disk_size": "62G",
+        "disk_used": "26G",
+        "disk_percent": "72%",
+        "sites": 106,
+        "traffic_rx": "7.73 GB",
+        "traffic_tx": "174.78 GB",
+        "last_update": 1792222107
+    },
+    "31": {
+        "ip": "103.213.9.145",
+        "status": "online",
+        "cpu": 39.5,
+        "ram_total": 7.78,
+        "ram_used": 3.03,
+        "ram_percent": 39,
+        "disk_size": "59G",
+        "disk_used": "87G",
+        "disk_percent": "41%",
+        "sites": 21,
+        "traffic_rx": "4.09 GB",
+        "traffic_tx": "13.44 GB",
+        "last_update": 1792222109
+    }
+}

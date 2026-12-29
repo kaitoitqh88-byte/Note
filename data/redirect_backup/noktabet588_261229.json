@@ -1,0 +1,601 @@
+{
+    "789k.wiki": {
+        "zone": "76a27943d92ab12d6476f882bbe6e242",
+        "pagerules": [
+            {
+                "id": "4896b93aac6c20390aaf6e75e3046393",
+                "targets": [
+                    {
+                        "target": "url",
+                        "constraint": {
+                            "operator": "matches",
+                            "value": "789k.wiki/*"
+                        }
+                    }
+                ],
+                "actions": [
+                    {
+                        "id": "forwarding_url",
+                        "value": {
+                            "url": "https://789klink.com/$1",
+                            "status_code": 301
+                        }
+                    }
+                ],
+                "priority": 1,
+                "status": "active",
+                "created_on": "2026-11-25T08:20:12.000000Z",
+                "modified_on": "2026-12-23T13:50:41.000000Z"
+            }
+        ],
+        "rulesets": [
+            {
+                "description": "Chuy\u1ec3n h\u01b0\u1edbng t\u1ea5t c\u1ea3 requests t\u1eeb 789k.wiki \u0111\u1ebfn m.ultrabet472.com (preserve path)",
+                "id": "e5f22906fd1e4282a37f95c76f704637",
+                "kind": "zone",
+                "last_updated": "2026-12-25T09:02:53.111814Z",
+                "name": "301 [All\u2192789k.wiki] \u2192 [m.ultrabet472.com]",
+                "phase": "http_request_dynamic_redirect",
+                "rules": [
+                    {
+                        "action": "redirect",
+                        "action_parameters": {
+                            "from_value": {
+                                "preserve_query_string": true,
+                                "status_code": 301,
+                                "target_url": {
+                                    "expression": "concat(\"https://m.ultrabet472.com\", http.request.uri.path)"
+                                }
+                            }
+                        },
+                        "description": "301 [All\u2192789k.wiki] \u2192 [m.ultrabet472.com]",
+                        "enabled": true,
+                        "expression": "(http.host eq \"789k.wiki\")",
+                        "id": "4874887e38e54b9b97bf3a9284570eb3",
+                        "last_updated": "2026-12-25T09:02:53.111814Z",
+                        "ref": "4874887e38e54b9b97bf3a9284570eb3",
+                        "version": "1"
+                    }
+                ],
+                "version": "1"
+            }
+        ]
+    },
+    "m.jokerbet263.com": {
+        "zone": "f6223d33ee2060af40a6bfdb5b6e0080",
+        "pagerules": [
+            {
+                "id": "0e214117a23fbe2cc982025aa5b38b74",
+                "targets": [
+                    {
+                        "target": "url",
+                        "constraint": {
+                            "operator": "matches",
+                            "value": "m.jokerbet263.com/*"
+                        }
+                    }
+                ],
+                "actions": [
+                    {
+                        "id": "forwarding_url",
+                        "value": {
+                            "url": "https://789klink.com/$1",
+                            "status_code": 301
+                        }
+                    }
+                ],
+                "priority": 1,
+                "status": "active",
+                "created_on": "2026-11-27T14:17:42.000000Z",
+                "modified_on": "2026-12-23T13:50:59.000000Z"
+            }
+        ],
+        "rulesets": [
+            {
+                "description": "Chuy\u1ec3n h\u01b0\u1edbng t\u1ea5t c\u1ea3 requests t\u1eeb m.jokerbet263.com \u0111\u1ebfn m.ultrabet472.com (preserve path)",
+                "id": "0168c14d170b4c98a83dbf5e42a5ebe9",
+                "kind": "zone",
+                "last_updated": "2026-12-25T09:03:21.550914Z",
+                "name": "301 [All\u2192m.jokerbet263.com] \u2192 [m.ultrabet472.com]",
+                "phase": "http_request_dynamic_redirect",
+                "rules": [
+                    {
+                        "action": "redirect",
+                        "action_parameters": {
+                            "from_value": {
+                                "preserve_query_string": true,
+                                "status_code": 301,
+                                "target_url": {
+                                    "expression": "concat(\"https://m.ultrabet472.com\", http.request.uri.path)"
+                                }
+                            }
+                        },
+                        "description": "301 [All\u2192m.jokerbet263.com] \u2192 [m.ultrabet472.com]",
+                        "enabled": true,
+                        "expression": "(http.host eq \"m.jokerbet263.com\")",
+                        "id": "51168e91c5bb4eb4be69e3901b749686",
+                        "last_updated": "2026-12-25T09:03:21.550914Z",
+                        "ref": "51168e91c5bb4eb4be69e3901b749686",
+                        "version": "1"
+                    }
+                ],
+                "version": "1"
+            }
+        ]
+    },
+    "wiki.peteolson.me": {
+        "zone": "ee3910ed3b104deac427e693974273c9",
+        "pagerules": [
+            {
+                "id": "9dc17b4ff1f65f4a4bc19e359c2b314d",
+                "targets": [
+                    {
+                        "target": "url",
+                        "constraint": {
+                            "operator": "matches",
+                            "value": "wiki.peteolson.me/*"
+                        }
+                    }
+                ],
+                "actions": [
+                    {
+                        "id": "forwarding_url",
+                        "value": {
+                            "url": "https://789klink.com/$1",
+                            "status_code": 301
+                        }
+                    }
+                ],
+                "priority": 1,
+                "status": "active",
+                "created_on": "2026-12-02T09:54:53.000000Z",
+                "modified_on": "2026-12-23T13:51:05.000000Z"
+            }
+        ],
+        "rulesets": [
+            {
+                "description": "Chuy\u1ec3n h\u01b0\u1edbng t\u1ea5t c\u1ea3 requests t\u1eeb wiki.peteolson.me \u0111\u1ebfn m.ultrabet472.com (preserve path)",
+                "id": "360cd3c8cdd04cbfb65e43c29a488e9a",
+                "kind": "zone",
+                "last_updated": "2026-12-25T09:03:28.208572Z",
+                "name": "301 [All\u2192wiki.peteolson.me] \u2192 [m.ultrabet472.com]",
+                "phase": "http_request_dynamic_redirect",
+                "rules": [
+                    {
+                        "action": "redirect",
+                        "action_parameters": {
+                            "from_value": {
+                                "preserve_query_string": true,
+                                "status_code": 301,
+                                "target_url": {
+                                    "expression": "concat(\"https://m.ultrabet472.com\", http.request.uri.path)"
+                                }
+                            }
+                        },
+                        "description": "301 [All\u2192wiki.peteolson.me] \u2192 [m.ultrabet472.com]",
+                        "enabled": true,
+                        "expression": "(http.host eq \"wiki.peteolson.me\")",
+                        "id": "a7fad567e62b41acba7832f22d6fe11f",
+                        "last_updated": "2026-12-25T09:03:28.208572Z",
+                        "ref": "a7fad567e62b41acba7832f22d6fe11f",
+                        "version": "1"
+                    }
+                ],
+                "version": "1"
+            }
+        ]
+    },
+    "mido.powerblog.me": {
+        "zone": "5f466e6df19ee8bd97a21498b8bf394d",
+        "pagerules": [
+            {
+                "id": "fcb522c13976d10697570bb0ad68043e",
+                "targets": [
+                    {
+                        "target": "url",
+                        "constraint": {
+                            "operator": "matches",
+                            "value": "mido.powerblog.me/*"
+                        }
+                    }
+                ],
+                "actions": [
+                    {
+                        "id": "forwarding_url",
+                        "value": {
+                            "url": "https://789klink.com/$1",
+                            "status_code": 301
+                        }
+                    }
+                ],
+                "priority": 1,
+                "status": "active",
+                "created_on": "2026-12-02T09:54:57.000000Z",
+                "modified_on": "2026-12-23T13:51:08.000000Z"
+            }
+        ],
+        "rulesets": [
+            {
+                "description": "Chuy\u1ec3n h\u01b0\u1edbng t\u1ea5t c\u1ea3 requests t\u1eeb mido.powerblog.me \u0111\u1ebfn m.ultrabet472.com (preserve path)",
+                "id": "2bc69919221343c1a6f270634010d66b",
+                "kind": "zone",
+                "last_updated": "2026-12-25T09:03:35.264652Z",
+                "name": "301 [All\u2192mido.powerblog.me] \u2192 [m.ultrabet472.com]",
+                "phase": "http_request_dynamic_redirect",
+                "rules": [
+                    {
+                        "action": "redirect",
+                        "action_parameters": {
+                            "from_value": {
+                                "preserve_query_string": true,
+                                "status_code": 301,
+                                "target_url": {
+                                    "expression": "concat(\"https://m.ultrabet472.com\", http.request.uri.path)"
+                                }
+                            }
+                        },
+                        "description": "301 [All\u2192mido.powerblog.me] \u2192 [m.ultrabet472.com]",
+                        "enabled": true,
+                        "expression": "(http.host eq \"mido.powerblog.me\")",
+                        "id": "cb61515f13ab46a791c3b0d41002bc43",
+                        "last_updated": "2026-12-25T09:03:35.264652Z",
+                        "ref": "cb61515f13ab46a791c3b0d41002bc43",
+                        "version": "1"
+                    }
+                ],
+                "version": "1"
+            }
+        ]
+    },
+    "m.ultrabet353.com": {
+        "zone": "70fc9a32e50f18a5c5992b1f3bfaef52",
+        "pagerules": [
+            {
+                "id": "f355b79c7079dc7d2f3f15356596b2e1",
+                "targets": [
+                    {
+                        "target": "url",
+                        "constraint": {
+                            "operator": "matches",
+                            "value": "m.ultrabet353.com/*"
+                        }
+                    }
+                ],
+                "actions": [
+                    {
+                        "id": "forwarding_url",
+                        "value": {
+                            "url": "https://789klink.com/$1",
+                            "status_code": 301
+                        }
+                    }
+                ],
+                "priority": 1,
+                "status": "active",
+                "created_on": "2026-12-07T14:10:32.000000Z",
+                "modified_on": "2026-12-23T13:51:12.000000Z"
+            }
+        ],
+        "rulesets": [
+            {
+                "description": "Chuy\u1ec3n h\u01b0\u1edbng t\u1ea5t c\u1ea3 requests t\u1eeb m.ultrabet353.com \u0111\u1ebfn m.ultrabet472.com (preserve path)",
+                "id": "27fddac26eda431aae84490221bd8dd9",
+                "kind": "zone",
+                "last_updated": "2026-12-25T09:03:41.839599Z",
+                "name": "301 [All\u2192m.ultrabet353.com] \u2192 [m.ultrabet472.com]",
+                "phase": "http_request_dynamic_redirect",
+                "rules": [
+                    {
+                        "action": "redirect",
+                        "action_parameters": {
+                            "from_value": {
+                                "preserve_query_string": true,
+                                "status_code": 301,
+                                "target_url": {
+                                    "expression": "concat(\"https://m.ultrabet472.com\", http.request.uri.path)"
+                                }
+                            }
+                        },
+                        "description": "301 [All\u2192m.ultrabet353.com] \u2192 [m.ultrabet472.com]",
+                        "enabled": true,
+                        "expression": "(http.host eq \"m.ultrabet353.com\")",
+                        "id": "2e80f938e4d842959b20d360d2e9f927",
+                        "last_updated": "2026-12-25T09:03:41.839599Z",
+                        "ref": "2e80f938e4d842959b20d360d2e9f927",
+                        "version": "1"
+                    }
+                ],
+                "version": "1"
+            }
+        ]
+    },
+    "mx3.pokertime.me": {
+        "zone": "e957984698ba54cbe906bb4894d4e74b",
+        "pagerules": [
+            {
+                "id": "2a43f0f0474d18708c6b9da06d7a9538",
+                "targets": [
+                    {
+                        "target": "url",
+                        "constraint": {
+                            "operator": "matches",
+                            "value": "mx3.pokertime.me/*"
+                        }
+                    }
+                ],
+                "actions": [
+                    {
+                        "id": "forwarding_url",
+                        "value": {
+                            "url": "https://789klink.com/$1",
+                            "status_code": 301
+                        }
+                    }
+                ],
+                "priority": 1,
+                "status": "active",
+                "created_on": "2026-12-07T14:10:36.000000Z",
+                "modified_on": "2026-12-23T13:51:16.000000Z"
+            }
+        ],
+        "rulesets": [
+            {
+                "description": "Chuy\u1ec3n h\u01b0\u1edbng t\u1ea5t c\u1ea3 requests t\u1eeb mx3.pokertime.me \u0111\u1ebfn m.ultrabet472.com (preserve path)",
+                "id": "fd0e9e85521f4f83b37097e4fd963bb4",
+                "kind": "zone",
+                "last_updated": "2026-12-25T09:03:48.895775Z",
+                "name": "301 [All\u2192mx3.pokertime.me] \u2192 [m.ultrabet472.com]",
+                "phase": "http_request_dynamic_redirect",
+                "rules": [
+                    {
+                        "action": "redirect",
+                        "action_parameters": {
+                            "from_value": {
+                                "preserve_query_string": true,
+                                "status_code": 301,
+                                "target_url": {
+                                    "expression": "concat(\"https://m.ultrabet472.com\", http.request.uri.path)"
+                                }
+                            }
+                        },
+                        "description": "301 [All\u2192mx3.pokertime.me] \u2192 [m.ultrabet472.com]",
+                        "enabled": true,
+                        "expression": "(http.host eq \"mx3.pokertime.me\")",
+                        "id": "74c03bf5fc374d32aca423923ac8e5b4",
+                        "last_updated": "2026-12-25T09:03:48.895775Z",
+                        "ref": "74c03bf5fc374d32aca423923ac8e5b4",
+                        "version": "1"
+                    }
+                ],
+                "version": "1"
+            }
+        ]
+    },
+    "m.trendbet436.com": {
+        "zone": "048aab9b499a5e27d0ffe6ae81471408",
+        "pagerules": [
+            {
+                "id": "44a57d11839a871d9d3613c19e93bdd9",
+                "targets": [
+                    {
+                        "target": "url",
+                        "constraint": {
+                            "operator": "matches",
+                            "value": "m.trendbet436.com/*"
+                        }
+                    }
+                ],
+                "actions": [
+                    {
+                        "id": "forwarding_url",
+                        "value": {
+                            "url": "https://789klink.com/$1",
+                            "status_code": 301
+                        }
+                    }
+                ],
+                "priority": 1,
+                "status": "active",
+                "created_on": "2026-12-23T13:51:21.000000Z",
+                "modified_on": "2026-12-23T13:51:21.000000Z"
+            }
+        ],
+        "rulesets": [
+            {
+                "description": "Chuy\u1ec3n h\u01b0\u1edbng t\u1ea5t c\u1ea3 requests t\u1eeb m.trendbet436.com \u0111\u1ebfn m.ultrabet472.com (preserve path)",
+                "id": "1df9fcae48434040b8e8c90582e25092",
+                "kind": "zone",
+                "last_updated": "2026-12-25T09:03:55.409342Z",
+                "name": "301 [All\u2192m.trendbet436.com] \u2192 [m.ultrabet472.com]",
+                "phase": "http_request_dynamic_redirect",
+                "rules": [
+                    {
+                        "action": "redirect",
+                        "action_parameters": {
+                            "from_value": {
+                                "preserve_query_string": true,
+                                "status_code": 301,
+                                "target_url": {
+                                    "expression": "concat(\"https://m.ultrabet472.com\", http.request.uri.path)"
+                                }
+                            }
+                        },
+                        "description": "301 [All\u2192m.trendbet436.com] \u2192 [m.ultrabet472.com]",
+                        "enabled": true,
+                        "expression": "(http.host eq \"m.trendbet436.com\")",
+                        "id": "9518cd25c2154480a6fa54215b1ea7ec",
+                        "last_updated": "2026-12-25T09:03:55.409342Z",
+                        "ref": "9518cd25c2154480a6fa54215b1ea7ec",
+                        "version": "1"
+                    }
+                ],
+                "version": "1"
+            }
+        ]
+    },
+    "m.trendbet321.com": {
+        "zone": "258879a94f9d001d2325a4e8caf10d6c",
+        "pagerules": [
+            {
+                "id": "dd20985b292620309061a767f3a23888",
+                "targets": [
+                    {
+                        "target": "url",
+                        "constraint": {
+                            "operator": "matches",
+                            "value": "m.trendbet321.com/*"
+                        }
+                    }
+                ],
+                "actions": [
+                    {
+                        "id": "forwarding_url",
+                        "value": {
+                            "url": "https://789klink.com/$1",
+                            "status_code": 301
+                        }
+                    }
+                ],
+                "priority": 1,
+                "status": "active",
+                "created_on": "2026-12-23T13:51:24.000000Z",
+                "modified_on": "2026-12-23T13:51:24.000000Z"
+            }
+        ],
+        "rulesets": [
+            {
+                "description": "Chuy\u1ec3n h\u01b0\u1edbng t\u1ea5t c\u1ea3 requests t\u1eeb m.trendbet321.com \u0111\u1ebfn m.ultrabet472.com (preserve path)",
+                "id": "018f5f46a6e749f2afd48d635f046644",
+                "kind": "zone",
+                "last_updated": "2026-12-25T09:04:02.393975Z",
+                "name": "301 [All\u2192m.trendbet321.com] \u2192 [m.ultrabet472.com]",
+                "phase": "http_request_dynamic_redirect",
+                "rules": [
+                    {
+                        "action": "redirect",
+                        "action_parameters": {
+                            "from_value": {
+                                "preserve_query_string": true,
+                                "status_code": 301,
+                                "target_url": {
+                                    "expression": "concat(\"https://m.ultrabet472.com\", http.request.uri.path)"
+                                }
+                            }
+                        },
+                        "description": "301 [All\u2192m.trendbet321.com] \u2192 [m.ultrabet472.com]",
+                        "enabled": true,
+                        "expression": "(http.host eq \"m.trendbet321.com\")",
+                        "id": "6857b9f0584b4be7bda25448b1f228ce",
+                        "last_updated": "2026-12-25T09:04:02.393975Z",
+                        "ref": "6857b9f0584b4be7bda25448b1f228ce",
+                        "version": "1"
+                    }
+                ],
+                "version": "1"
+            }
+        ]
+    },
+    "m.noktabet528.com": {
+        "zone": "7e39a33a382908740f11a58981c7ab9a",
+        "pagerules": [
+            {
+                "id": "e77e89ea1dfe27c7b2def0e29d506e28",
+                "targets": [
+                    {
+                        "target": "url",
+                        "constraint": {
+                            "operator": "matches",
+                            "value": "m.noktabet528.com/*"
+                        }
+                    }
+                ],
+                "actions": [
+                    {
+                        "id": "forwarding_url",
+                        "value": {
+                            "url": "https://789klink.com/$1",
+                            "status_code": 301
+                        }
+                    }
+                ],
+                "priority": 1,
+                "status": "active",
+                "created_on": "2026-12-23T13:51:28.000000Z",
+                "modified_on": "2026-12-23T13:51:28.000000Z"
+            }
+        ],
+        "rulesets": [
+            {
+                "description": "Chuy\u1ec3n h\u01b0\u1edbng t\u1ea5t c\u1ea3 requests t\u1eeb m.noktabet528.com \u0111\u1ebfn m.ultrabet472.com (preserve path)",
+                "id": "cfafe11683df4550aa56d0a84bb1f420",
+                "kind": "zone",
+                "last_updated": "2026-12-25T09:04:08.918281Z",
+                "name": "301 [All\u2192m.noktabet528.com] \u2192 [m.ultrabet472.com]",
+                "phase": "http_request_dynamic_redirect",
+                "rules": [
+                    {
+                        "action": "redirect",
+                        "action_parameters": {
+                            "from_value": {
+                                "preserve_query_string": true,
+                                "status_code": 301,
+                                "target_url": {
+                                    "expression": "concat(\"https://m.ultrabet472.com\", http.request.uri.path)"
+                                }
+                            }
+                        },
+                        "description": "301 [All\u2192m.noktabet528.com] \u2192 [m.ultrabet472.com]",
+                        "enabled": true,
+                        "expression": "(http.host eq \"m.noktabet528.com\")",
+                        "id": "467cbb5f584149dd9aa26d9acbdfacb8",
+                        "last_updated": "2026-12-25T09:04:08.918281Z",
+                        "ref": "467cbb5f584149dd9aa26d9acbdfacb8",
+                        "version": "1"
+                    }
+                ],
+                "version": "1"
+            }
+        ]
+    },
+    "789klink.com": {
+        "zone": "632db3c545a56748407f321ba7315ecf",
+        "pagerules": [],
+        "rulesets": [
+            {
+                "description": "Chuy\u1ec3n h\u01b0\u1edbng t\u1ea5t c\u1ea3 requests t\u1eeb 789klink.com \u0111\u1ebfn m.ultrabet472.com (preserve path)",
+                "id": "3545a78760404ba1ac1625633dbe7733",
+                "kind": "zone",
+                "last_updated": "2026-12-25T09:04:14.22529Z",
+                "name": "301 [All\u2192789klink.com] \u2192 [m.ultrabet472.com]",
+                "phase": "http_request_dynamic_redirect",
+                "rules": [
+                    {
+                        "action": "redirect",
+                        "action_parameters": {
+                            "from_value": {
+                                "preserve_query_string": true,
+                                "status_code": 301,
+                                "target_url": {
+                                    "expression": "concat(\"https://m.ultrabet472.com\", http.request.uri.path)"
+                                }
+                            }
+                        },
+                        "description": "301 [All\u2192789klink.com] \u2192 [m.ultrabet472.com]",
+                        "enabled": true,
+                        "expression": "(http.host eq \"789klink.com\")",
+                        "id": "28a882f40fc4475f9c483d399749c5b7",
+                        "last_updated": "2026-12-25T09:04:14.22529Z",
+                        "ref": "28a882f40fc4475f9c483d399749c5b7",
+                        "version": "1"
+                    }
+                ],
+                "version": "1"
+            }
+        ]
+    },
+    "m.ultrabet472.com": {
+        "zone": "7ccecfac03a855398e19880381a5b647",
+        "pagerules": [],
+        "rulesets": []
+    }
+}

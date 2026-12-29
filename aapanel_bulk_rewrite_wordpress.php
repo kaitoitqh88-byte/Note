@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/SshAuthPause.php';
 /**
  * aapanel_bulk_rewrite_wordpress.php
  * Cập nhật Rewrite rule "wordpress" trên aaPanel theo danh sách domain.
@@ -216,8 +217,8 @@ function rewriteOpenVpsSsh(array $vps) {
         );
         $ssh->setTimeout(30);
         $username = trim((string)($vps['username'] ?? '')) ?: 'root';
-        if (!$ssh->login($username, (string)$vps['password'])) {
-            return ['ssh' => null, 'error' => 'Đăng nhập SSH VPS thất bại.'];
+        if (!\SshAuthPause::login($ssh, $username, (string)$vps['password'], 'aapanel_bulk_rewrite_wordpress')) {
+            return ['ssh' => null, 'error' => \SshAuthPause::failureMessage('Đăng nhập SSH VPS thất bại.')];
         }
 
         return ['ssh' => $ssh, 'error' => ''];
